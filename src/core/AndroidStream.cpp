@@ -14,10 +14,11 @@
 AndroidStream::AndroidStream(QObject* parent) : QObject(parent) {}
 AndroidStream::~AndroidStream() { stop(); }
 
-bool AndroidStream::start(const QString& serial, int maxDim) {
+bool AndroidStream::start(const QString& serial, int maxDim, bool wireless) {
     if (m_running) stop();
     m_serial = serial;
     m_maxDim = maxDim;
+    m_wireless = wireless;
     m_running = true;
     m_thread = QThread::create([this]{ run(); });
     m_thread->start();
@@ -63,7 +64,9 @@ void AndroidStream::run() {
         silenceConsole(&p);
         trackProcess(&p);
         QStringList args{"-s", m_serial, "exec-out", "screenrecord", "--output-format=h264",
-                         "--time-limit=180", "-"};
+                         "--time-limit=180"};
+        if (m_wireless) args << "--bit-rate" << "4000000";   // 无线降码率，避免 Wi-Fi 卡顿
+        args << "-";
         p.start(DeviceManager::adbPath(), args);
 
         while (m_running && p.state() != QProcess::NotRunning) {

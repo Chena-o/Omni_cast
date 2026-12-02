@@ -15,7 +15,7 @@ public:
     explicit AndroidStream(QObject* parent = nullptr);
     ~AndroidStream() override;
 
-    bool start(const QString& serial, int maxDim = 1280);
+    bool start(const QString& serial, int maxDim = 1280, bool wireless = false);
     void stop();
     bool isRunning() const { return m_running; }
 
@@ -27,6 +27,7 @@ private:
     void run();
     QString m_serial;
     int m_maxDim = 1280;
+    bool m_wireless = false;
     std::atomic<bool> m_running {false};
     std::atomic<int> m_curOri {0};
     std::atomic<int> m_startOri {0};

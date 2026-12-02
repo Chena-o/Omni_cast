@@ -217,7 +217,7 @@ void MirrorWindow::startMirror() {
 
     if (!m_decoder->open()) { m_connecting = false; return; }
     if (m_type == DeviceType::Android) {
-        m_androidStream->start(m_serial);
+        m_androidStream->start(m_serial, 1280, DeviceManager::isWirelessSerial(m_serial));
         // 优先视频流；5 秒无画面则图片流兜底
         QTimer::singleShot(5000, this, [this]{
             if (m_type == DeviceType::Android && !m_haveOrientation && !m_imageStream->isRunning())
@@ -323,6 +323,16 @@ void MirrorWindow::moveEvent(QMoveEvent* event) {
 void MirrorWindow::resizeEvent(QResizeEvent* event) {
     QMainWindow::resizeEvent(event);
     if (m_devPanel && m_devPanel->isVisible()) placeDevPanel();
+}
+
+// 用户点 X 关闭窗口：停止投屏流并通知管理器回收（避免隐藏窗口继续采集）
+void MirrorWindow::closeEvent(QCloseEvent* event) {
+    if (!m_stopping) {
+        m_stopping = true;
+        stopMirror();
+        emit disconnectRequested(m_serial);
+    }
+    QMainWindow::closeEvent(event);
 }
 
 void MirrorWindow::takeScreenshot() {

@@ -17,7 +17,7 @@
 #include <QApplication>
 
 WirelessDialog::WirelessDialog(QWidget* parent) : QDialog(parent) {
-    setWindowTitle(QStringLiteral("鸿蒙无线投屏"));
+    setWindowTitle(QStringLiteral("无线投屏"));
     setMinimumWidth(420);
     Theme::applyDarkFrame(this);
 
@@ -25,7 +25,7 @@ WirelessDialog::WirelessDialog(QWidget* parent) : QDialog(parent) {
     root->setSpacing(10);
 
     // ---- USB 设备一键切无线
-    auto* g1 = new QGroupBox(QStringLiteral("用 USB 设备切换到无线"), this);
+    auto* g1 = new QGroupBox(QStringLiteral("用 USB 设备切换到无线（鸿蒙 / 安卓）"), this);
     auto* l1 = new QVBoxLayout(g1);
     auto* row1 = new QHBoxLayout();
     m_usbBox = new QComboBox(g1);
@@ -84,11 +84,11 @@ void WirelessDialog::refreshUsbList() {
     const QString keep = m_usbBox->currentData().toString();
     m_usbBox->clear();
     for (const DeviceInfo& d : DeviceHub::instance()->devices()) {
-        if (d.type != DeviceType::Harmony || d.wireless) continue;
-        m_usbBox->addItem(d.serial, d.serial);
+        if (d.wireless) continue;   // 已无线的目标不参与切换
+        m_usbBox->addItem(QStringLiteral("%1  [%2]").arg(d.serial, d.typeName()), d.serial);
     }
     if (m_usbBox->count() == 0) {
-        m_usbBox->addItem(QStringLiteral("（未连接 USB 鸿蒙设备）"), QString());
+        m_usbBox->addItem(QStringLiteral("（未连接 USB 设备）"), QString());
         m_switchBtn->setEnabled(false);
     } else {
         m_switchBtn->setEnabled(!WirelessManager::instance()->isSwitching());
@@ -99,18 +99,19 @@ void WirelessDialog::refreshUsbList() {
 
 void WirelessDialog::refreshSavedList() {
     m_savedList->clear();
-    const QStringList online = [&] {
-        QStringList list;
-        for (const DeviceInfo& d : DeviceHub::instance()->devices())
-            if (d.wireless) list.append(d.serial);
-        return list;
-    }();
-    for (const QString& t : WirelessManager::instance()->savedTargets()) {
+    QStringList online;
+    for (const DeviceInfo& d : DeviceHub::instance()->devices())
+        if (d.wireless) online.append(d.serial);
+
+    for (const WirelessManager::Target& t : WirelessManager::instance()->savedTargets()) {
+        const QString plat = (t.type == DeviceType::Android) ? QStringLiteral("安卓")
+                                                             : QStringLiteral("鸿蒙");
         auto* item = new QListWidgetItem(
-            QStringLiteral("%1  [%2]").arg(t, online.contains(t) ? QStringLiteral("在线")
-                                                                 : QStringLiteral("离线（自动重连中）")),
+            QStringLiteral("%1  [%2]  %3").arg(t.ipPort, plat,
+                online.contains(t.ipPort) ? QStringLiteral("在线")
+                                          : QStringLiteral("离线（自动重连中）")),
             m_savedList);
-        item->setData(Qt::UserRole, t);
+        item->setData(Qt::UserRole, t.ipPort);
     }
 }
 

@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QString>
 #include <QList>
+#include <QStringList>
 
 // 设备类型
 enum class DeviceType { Harmony, Android };
@@ -49,6 +50,16 @@ public:
     static bool enableHarmonyTcp(const QString& serial, int port);  // hdc tmode port N
     static bool connectHarmonyTcp(const QString& ipPort);     // hdc tconn ip:port
     static void disconnectHarmonyTcp(const QString& ipPort);  // hdc tconn ip:port -remove
+
+    // ---------------- 安卓无线（TCP）----------------
+    static QString androidIp(const QString& serial);
+    static bool enableAndroidTcp(const QString& serial, int port);  // adb tcpip N
+    static bool connectAndroidTcp(const QString& ipPort);          // adb connect ip:port
+    static void disconnectAndroidTcp(const QString& ipPort);       // adb disconnect ip:port
+
+    // 在线目标列表（无线保活/重连用）
+    static QStringList listHdcTargets();
+    static QStringList listAdbTargets();
 
 private:
     QList<DeviceInfo> listHarmony();

@@ -1,7 +1,6 @@
 #include "WirelessManager.h"
 #include "DeviceManager.h"
 #include "DeviceHub.h"
-#include "ProcessUtil.h"
 
 #include <QTimer>
 #include <QSettings>
@@ -13,17 +12,6 @@ namespace {
 void log(const QString& msg) {
     QFile f(QCoreApplication::applicationDirPath() + "/debug.log");
     if (f.open(QIODevice::Append)) { f.write(("WLAN: " + msg + "\n").toUtf8()); f.close(); }
-}
-
-QStringList currentTargets() {
-    QStringList list;
-    const QString out = DeviceManager::runHdc(QStringLiteral("list targets"));
-    for (const QString& raw : out.split('\n', Qt::SkipEmptyParts)) {
-        const QString s = raw.trimmed();
-        if (s.isEmpty() || s.startsWith('[') || s.contains(QStringLiteral("Empty"))) continue;
-        list.append(s);
-    }
-    return list;
 }
 }  // namespace
 
@@ -42,24 +30,56 @@ WirelessManager::WirelessManager(QObject* parent) : QObject(parent) {
 
 void WirelessManager::load() {
     QSettings s;
-    m_targets = s.value(QStringLiteral("wireless/targets")).toStringList();
-    m_targets.removeDuplicates();
+    const QStringList raw = s.value(QStringLiteral("wireless/targets")).toStringList();
+    m_targets.clear();
+    for (const QString& entry : raw) {
+        const int sep = entry.indexOf('|');
+        Target t;
+        if (sep == 1) {   // "H|ip:port" / "A|ip:port"
+            t.type = (entry.at(0) == QLatin1Char('A')) ? DeviceType::Android : DeviceType::Harmony;
+            t.ipPort = entry.mid(2);
+        } else {          // 旧版：纯 ip:port，视为鸿蒙
+            t.type = DeviceType::Harmony;
+            t.ipPort = entry;
+        }
+        if (!t.ipPort.isEmpty()) m_targets.append(t);
+    }
 }
 
 void WirelessManager::save() const {
+    QStringList raw;
+    for (const Target& t : m_targets) raw.append(t.key());
     QSettings s;
-    s.setValue(QStringLiteral("wireless/targets"), m_targets);
+    s.setValue(QStringLiteral("wireless/targets"), raw);
+}
+
+QStringList WirelessManager::savedIpPorts() const {
+    QStringList list;
+    for (const Target& t : m_targets) list.append(t.ipPort);
+    return list;
 }
 
 bool WirelessManager::isKnownWireless(const QString& serial) const {
-    return m_targets.contains(serial.trimmed());
+    return indexOf(serial.trimmed()) >= 0;
 }
 
-bool WirelessManager::inTargetList(const QString& ipPort) const {
-    return m_targets.contains(ipPort.trimmed());
+int WirelessManager::indexOf(const QString& ipPort) const {
+    for (int i = 0; i < m_targets.size(); ++i) {
+        if (m_targets[i].ipPort == ipPort) return i;
+    }
+    return -1;
 }
 
-// 周期保活：无线目标不在线则尝试 tconn（退避：失败越多间隔越长）
+bool WirelessManager::isOnline(const Target& t, const QStringList& hdc, const QStringList& adb) const {
+    return (t.type == DeviceType::Android ? adb : hdc).contains(t.ipPort);
+}
+
+bool WirelessManager::connectTarget(const Target& t) {
+    return t.type == DeviceType::Android ? DeviceManager::connectAndroidTcp(t.ipPort)
+                                         : DeviceManager::connectHarmonyTcp(t.ipPort);
+}
+
+// 周期保活：无线目标不在线则尝试重连（退避：失败越多间隔越长）
 void WirelessManager::reconnectTick() {
     if (m_targets.isEmpty() || m_switching) return;
 
@@ -67,18 +87,20 @@ void WirelessManager::reconnectTick() {
     ++ticks;
     if (m_failStreak > 0 && (ticks % qMin(m_failStreak + 1, 6)) != 0) return;
 
-    const QStringList online = currentTargets();
+    const QStringList hdc = DeviceManager::listHdcTargets();
+    const QStringList adb = DeviceManager::listAdbTargets();
     bool anyConnected = false;
-    for (const QString& target : m_targets) {
-        if (online.contains(target)) continue;
-        log(QStringLiteral("重连 %1").arg(target));
-        if (DeviceManager::connectHarmonyTcp(target)) {
+    for (const Target& t : m_targets) {
+        if (isOnline(t, hdc, adb)) continue;
+        log(QStringLiteral("重连 %1 (%2)").arg(t.ipPort,
+            t.type == DeviceType::Android ? QStringLiteral("adb") : QStringLiteral("hdc")));
+        if (connectTarget(t)) {
             anyConnected = true;
             m_failStreak = 0;
-            log(QStringLiteral("重连成功 %1").arg(target));
+            log(QStringLiteral("重连成功 %1").arg(t.ipPort));
         } else {
             ++m_failStreak;
-            log(QStringLiteral("重连失败 %1（连续 %2 次）").arg(target).arg(m_failStreak));
+            log(QStringLiteral("重连失败 %1（连续 %2 次）").arg(t.ipPort).arg(m_failStreak));
         }
     }
     if (anyConnected) DeviceHub::instance()->refresh();
@@ -96,26 +118,48 @@ QString WirelessManager::switchToWireless(const QString& usbSerial, int port) {
         return result;
     };
 
-    const QString ip = DeviceManager::harmonyIp(usbSerial);
+    // 判定设备类型（来自当前设备列表）
+    DeviceType type = DeviceType::Harmony;
+    for (const DeviceInfo& d : DeviceHub::instance()->devices()) {
+        if (d.serial == usbSerial) { type = d.type; break; }
+    }
+    const bool isAndroid = (type == DeviceType::Android);
+
+    const QString ip = isAndroid ? DeviceManager::androidIp(usbSerial)
+                                 : DeviceManager::harmonyIp(usbSerial);
     if (ip.isEmpty()) {
         emit logMessage(QStringLiteral("读取设备 IP 失败，请确认手机已连接 Wi-Fi"));
         return finish(QString());
     }
 
-    if (!DeviceManager::enableHarmonyTcp(usbSerial, port)) {
-        emit logMessage(QStringLiteral("开启 TCP 监听失败（hdc tmode port）"));
+    const bool enabled = isAndroid ? DeviceManager::enableAndroidTcp(usbSerial, port)
+                                   : DeviceManager::enableHarmonyTcp(usbSerial, port);
+    if (!enabled) {
+        emit logMessage(isAndroid ? QStringLiteral("开启 TCP 监听失败（adb tcpip）")
+                                  : QStringLiteral("开启 TCP 监听失败（hdc tmode port）"));
         return finish(QString());
     }
 
-    // tmode 会让设备侧 hdcd 重启，USB 目标短暂消失
     const QString target = QStringLiteral("%1:%2").arg(ip).arg(port);
-    for (int i = 0; i < 6; ++i) {
-        QThread::msleep(1200);
-        if (DeviceManager::connectHarmonyTcp(target) && currentTargets().contains(target)) {
-            if (!inTargetList(target)) {
-                m_targets.append(target);
+    const int retries = isAndroid ? 4 : 6;
+    const int waitMs = isAndroid ? 800 : 1200;
+    for (int i = 0; i < retries; ++i) {
+        QThread::msleep(waitMs);
+        const bool ok = isAndroid ? DeviceManager::connectAndroidTcp(target)
+                                  : DeviceManager::connectHarmonyTcp(target);
+        if (ok && (isAndroid ? DeviceManager::listAdbTargets() : DeviceManager::listHdcTargets())
+                     .contains(target)) {
+            const int idx = indexOf(target);
+            if (idx < 0) {
+                Target t;
+                t.type = type;
+                t.ipPort = target;
+                m_targets.append(t);
                 save();
                 emit targetsChanged();
+            } else {
+                m_targets[idx].type = type;   // 同 IP 端口类型修正
+                save();
             }
             m_failStreak = 0;
             log(QStringLiteral("无线已连接 %1").arg(target));
@@ -135,25 +179,39 @@ bool WirelessManager::connectManual(const QString& ipPort) {
         emit logMessage(QStringLiteral("格式应为 IP:端口，例如 192.168.1.10:5555"));
         return false;
     }
-    if (!DeviceManager::connectHarmonyTcp(target) || !currentTargets().contains(target)) {
-        emit logMessage(QStringLiteral("连接失败：%1").arg(target));
-        return false;
+    // 先鸿蒙后安卓
+    const DeviceType types[2] = {DeviceType::Harmony, DeviceType::Android};
+    for (DeviceType type : types) {
+        const bool ok = (type == DeviceType::Android) ? DeviceManager::connectAndroidTcp(target)
+                                                      : DeviceManager::connectHarmonyTcp(target);
+        const QStringList online = (type == DeviceType::Android) ? DeviceManager::listAdbTargets()
+                                                                 : DeviceManager::listHdcTargets();
+        if (ok && online.contains(target)) {
+            Target t;
+            t.type = type;
+            t.ipPort = target;
+            const int idx = indexOf(target);
+            if (idx < 0) m_targets.append(t);
+            else m_targets[idx].type = type;
+            save();
+            emit targetsChanged();
+            m_failStreak = 0;
+            DeviceHub::instance()->refresh();
+            emit logMessage(QStringLiteral("已连接：%1").arg(target));
+            return true;
+        }
     }
-    if (!inTargetList(target)) {
-        m_targets.append(target);
-        save();
-        emit targetsChanged();
-    }
-    m_failStreak = 0;
-    DeviceHub::instance()->refresh();
-    emit logMessage(QStringLiteral("已连接：%1").arg(target));
-    return true;
+    emit logMessage(QStringLiteral("连接失败：%1").arg(target));
+    return false;
 }
 
 void WirelessManager::forget(const QString& ipPort) {
     const QString target = ipPort.trimmed();
-    DeviceManager::disconnectHarmonyTcp(target);
-    m_targets.removeAll(target);
+    const int idx = indexOf(target);
+    const DeviceType type = (idx >= 0) ? m_targets[idx].type : DeviceType::Harmony;
+    if (type == DeviceType::Android) DeviceManager::disconnectAndroidTcp(target);
+    else DeviceManager::disconnectHarmonyTcp(target);
+    if (idx >= 0) m_targets.removeAt(idx);
     save();
     emit targetsChanged();
     DeviceHub::instance()->refresh();

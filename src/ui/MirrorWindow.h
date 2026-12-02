@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QCloseEvent>
 #include <QString>
 #include "core/DeviceManager.h"
 
@@ -47,6 +48,7 @@ private:
 protected:
     void moveEvent(QMoveEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
 
     QString m_serial;
     DeviceType m_type;
@@ -60,6 +62,7 @@ protected:
     ScreenRecorder* m_recorder = nullptr;
     QLabel* m_statusLabel = nullptr;
     bool m_connecting = false;
+    bool m_stopping = false;
     bool m_landscape = false;
     bool m_haveOrientation = false;
     QWidget* m_side = nullptr;

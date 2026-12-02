@@ -81,6 +81,7 @@ QList<DeviceInfo> DeviceManager::listAndroid() {
             DeviceInfo info;
             info.serial = parts[0];
             info.type = DeviceType::Android;
+            info.wireless = isWirelessSerial(parts[0]);
             result.append(info);
         }
     }
@@ -116,6 +117,58 @@ bool DeviceManager::connectHarmonyTcp(const QString& ipPort) {
 
 void DeviceManager::disconnectHarmonyTcp(const QString& ipPort) {
     runHdc(QString("tconn %1 -remove").arg(ipPort));
+}
+
+// ---------------- 安卓无线（TCP）----------------
+QString DeviceManager::androidIp(const QString& serial) {
+    const QString route = runAdb(QString("-s %1 shell ip route").arg(serial));
+    static const QRegularExpression reSrc(QStringLiteral(R"(src (\d+\.\d+\.\d+\.\d+))"));
+    auto m = reSrc.match(route);
+    if (m.hasMatch()) return m.captured(1);
+
+    // 回退：ip -f inet addr show wlan0
+    const QString addr = runAdb(QString("-s %1 shell ip -f inet addr show wlan0").arg(serial));
+    static const QRegularExpression reInet(QStringLiteral(R"(inet (\d+\.\d+\.\d+\.\d+))"));
+    m = reInet.match(addr);
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+bool DeviceManager::enableAndroidTcp(const QString& serial, int port) {
+    const QString out = runAdb(QString("-s %1 tcpip %2").arg(serial).arg(port));
+    return out.contains(QStringLiteral("restarting in TCP mode"), Qt::CaseInsensitive)
+        || out.contains(QStringLiteral("TCP mode"), Qt::CaseInsensitive);
+}
+
+bool DeviceManager::connectAndroidTcp(const QString& ipPort) {
+    const QString out = runAdb(QString("connect %1").arg(ipPort));
+    return out.contains(QStringLiteral("connected to"), Qt::CaseInsensitive);
+}
+
+void DeviceManager::disconnectAndroidTcp(const QString& ipPort) {
+    runAdb(QString("disconnect %1").arg(ipPort));
+}
+
+QStringList DeviceManager::listHdcTargets() {
+    QStringList list;
+    const QString out = runHdc(QStringLiteral("list targets"));
+    for (const QString& raw : out.split('\n', Qt::SkipEmptyParts)) {
+        const QString s = raw.trimmed();
+        if (s.isEmpty() || s.startsWith('[') || s.contains(QStringLiteral("Empty"))) continue;
+        list.append(s);
+    }
+    return list;
+}
+
+QStringList DeviceManager::listAdbTargets() {
+    QStringList list;
+    const QString out = runAdb(QStringLiteral("devices"));
+    for (const QString& raw : out.split('\n', Qt::SkipEmptyParts)) {
+        const QString s = raw.trimmed();
+        if (s.isEmpty() || s.startsWith("List of")) continue;
+        const QStringList parts = s.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+        if (parts.size() >= 2 && parts[1] == "device") list.append(parts[0]);
+    }
+    return list;
 }
 
 QList<DeviceInfo> DeviceManager::listDevices() {
