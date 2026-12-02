@@ -1,0 +1,9 @@
+# 构建与产物
+build/
+dist/
+*.user
+debug.log
+
+# 系统文件
+Thumbs.db
+.DS_Store

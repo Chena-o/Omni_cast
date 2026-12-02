@@ -1,0 +1,41 @@
+// HarmonyOS 投屏采集服务 gRPC 协议定义
+// 逆向自 HOScrcpy SDK（com.huawei.hosscrcpy.protocol.Scrcpy）
+// 注意：无 package 声明，保证 gRPC 完整服务名为 "ScrcpyService"，与设备端 server 匹配。
+syntax = "proto3";
+
+// 空请求
+message Empty {}
+
+// 参数值（oneof，对应 Java 端 ParamValue）
+message ParamValue {
+  oneof values {
+    int64 val_int = 1;
+    double val_double = 2;
+    string val_string = 3;
+    bool val_bool = 4;
+    bytes val_bytes = 5;
+    float val_float = 6;
+  }
+}
+
+// 视频流响应消息（重命名避免与 Windows API 的 ReplyMessage 宏冲突）
+message ScreenReply {
+  bytes data = 1;                       // H.264 视频帧数据
+  int32 reply_type = 2;                 // 消息类型（关键帧/普通帧/元数据，语义待实测确认）
+  map<string, ParamValue> payload = 3;  // 附加元数据（分辨率等）
+}
+
+// 结束响应消息
+message ReplyEndMessage {
+  int32 result = 1;
+}
+
+// 投屏采集服务
+service ScrcpyService {
+  // 开始投屏，服务端流式返回视频流
+  rpc onStart(Empty) returns (stream ScreenReply);
+  // 请求关键帧（静止画面刷新用）
+  rpc onRequestIDRFrame(Empty) returns (ReplyEndMessage);
+  // 结束投屏
+  rpc onEnd(Empty) returns (ReplyEndMessage);
+}

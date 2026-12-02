@@ -1,0 +1,356 @@
+#include "MirrorWindow.h"
+
+#include "ScreenWidget.h"
+#include "Theme.h"
+#include "core/ScreenStream.h"
+#include "core/ImageStream.h"
+#include "core/AndroidStream.h"
+#include "core/VideoDecoder.h"
+#include "core/InputController.h"
+#include "core/ScreenRecorder.h"
+#include "core/ProcessUtil.h"
+#include "core/DeviceHub.h"
+#include "MainWindow.h"
+
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QStatusBar>
+#include <QTreeWidget>
+#include <QCheckBox>
+#include <QHeaderView>
+#include <QFileDialog>
+#include <QDateTime>
+#include <QScreen>
+#include <QGuiApplication>
+#include <QFile>
+#include <QProcess>
+#include <QTimer>
+#include <QCoreApplication>
+
+namespace {
+void trace(const QString& msg) {
+    QFile f(QCoreApplication::applicationDirPath() + "/debug.log");
+    if (f.open(QIODevice::Append)) { f.write(("MIRROR: " + msg + "\n").toUtf8()); f.close(); }
+}
+}
+
+MirrorWindow::MirrorWindow(const QString& serial, DeviceType type, QWidget* parent)
+    : QMainWindow(parent), m_serial(serial), m_type(type) {
+    trace(QStringLiteral("ctor %1").arg(serial));
+    m_deviceManager = new DeviceManager(this);
+    m_stream = new ScreenStream(this);
+    m_imageStream = new ImageStream(this);
+    m_androidStream = new AndroidStream(this);
+    m_decoder = new VideoDecoder(this);
+    m_input = new InputController(this);
+    m_input->setDeviceType(type);
+    m_screen = new ScreenWidget(this);
+    m_screen->setInputController(m_input);
+    m_recorder = new ScreenRecorder(this);
+
+    buildUi();
+    Theme::applyDarkFrame(this);
+    setWindowTitle(QStringLiteral("OmniCast — %1 [%2]").arg(serial,
+        type == DeviceType::Android ? QStringLiteral("Android") : QStringLiteral("HarmonyOS")));
+
+    connect(m_decoder, &VideoDecoder::frameDecoded, m_screen, &ScreenWidget::setFrame);
+    connect(m_screen, &ScreenWidget::frameShown, this, &MirrorWindow::onFrameShown);
+    connect(m_stream, &ScreenStream::videoFailed, this, &MirrorWindow::startImageFallback);
+    connect(m_imageStream, &ImageStream::frameReady, m_screen, &ScreenWidget::setFrame);
+    connect(m_androidStream, &AndroidStream::frameReady, m_screen, &ScreenWidget::setFrame);
+    connect(m_androidStream, &AndroidStream::frameReady, this, [this]{
+        if (m_imageStream->isRunning()) m_imageStream->stop();  // 视频恢复则停图片兜底
+    });
+    connect(m_stream, &ScreenStream::errorOccurred, this, [this](const QString& m){ statusBar()->showMessage(m, 5000); });
+    connect(m_imageStream, &ImageStream::errorOccurred, this, [this](const QString& m){ statusBar()->showMessage(m, 5000); });
+    connect(DeviceHub::instance(), &DeviceHub::changed, this, &MirrorWindow::rebuildDeviceList);
+
+    const QRect avail = QGuiApplication::primaryScreen()->availableGeometry();
+    const int h = avail.height() * 3 / 5;
+    resize(h * 9 / 16 + 190, h);
+    static int cascade = 0;
+    move(avail.x() + 40 + (cascade % 6) * 40, avail.y() + 40 + (cascade % 6) * 40);
+    ++cascade;
+}
+
+MirrorWindow::~MirrorWindow() { stopMirror(); }
+
+void MirrorWindow::buildUi() {
+    trace(QStringLiteral("buildUi begin"));
+    QWidget* central = new QWidget(this);
+    QHBoxLayout* root = new QHBoxLayout(central);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->addWidget(m_screen, 1);
+
+    // 右侧栏：收起/缩放 + 设备列表 + 分组操作按钮
+    m_side = new QWidget(central);
+    m_side->setFixedWidth(190);
+    QVBoxLayout* col = new QVBoxLayout(m_side);
+    col->setContentsMargins(8, 8, 8, 8);
+    col->setSpacing(6);
+
+    QHBoxLayout* hdr = new QHBoxLayout(); hdr->setSpacing(4);
+    auto hbtn = [this, hdr](const QString& t, auto slot, int w = 0){
+        QPushButton* b = new QPushButton(t, m_side); b->setProperty("role", "aux");
+        b->setCursor(Qt::PointingHandCursor); if (w) b->setFixedWidth(w);
+        connect(b, &QPushButton::clicked, this, slot); hdr->addWidget(b); return b;
+    };
+    hbtn(QStringLiteral("»"), [this]{ toggleSidebar(); }, 30);
+    hbtn(QStringLiteral("－"), [this]{ m_screen->zoomOut(); }, 30);
+    hbtn(QStringLiteral("＋"), [this]{ m_screen->zoomIn(); }, 30);
+    hbtn(QStringLiteral("1:1"), [this]{ m_screen->resetZoom(); });
+    col->addLayout(hdr);
+
+    // 设备面板：独立的关联工具窗，展开时停靠在投屏窗口右侧
+    m_devToggle = new QPushButton(QStringLiteral("展开设备列表"), m_side);
+    m_devToggle->setProperty("role", "aux");
+    m_devToggle->setCursor(Qt::PointingHandCursor);
+    connect(m_devToggle, &QPushButton::clicked, this, [this]{
+        if (m_devPanel->isVisible()) {
+            m_devPanel->hide();
+            m_devToggle->setText(QStringLiteral("展开设备列表"));
+            return;
+        }
+        placeDevPanel();
+        m_devPanel->show();
+        m_devPanel->raise();
+        m_devToggle->setText(QStringLiteral("收起设备列表"));
+    });
+    col->addWidget(m_devToggle);
+
+    m_devPanel = new QWidget(this, Qt::Tool | Qt::WindowTitleHint);
+    m_devPanel->setWindowTitle(QStringLiteral("设备列表"));
+    Theme::applyDarkFrame(m_devPanel);
+    m_devPanel->setFixedWidth(280);
+    m_devPanel->hide();
+    QVBoxLayout* devCol = new QVBoxLayout(m_devPanel);
+    devCol->setContentsMargins(10, 10, 10, 10);
+    devCol->setSpacing(6);
+
+    m_devTree = new QTreeWidget(m_devPanel);
+    m_devTree->setHeaderHidden(true);
+    m_devTree->setRootIsDecorated(true);
+    connect(m_devTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int){
+        const QString s = it->data(0, Qt::UserRole).toString();
+        if (!s.isEmpty() && s != m_serial) emit openRequested(s);
+    });
+    devCol->addWidget(m_devTree, 1);
+
+    QCheckBox* autoBox = new QCheckBox(QStringLiteral("插入设备自动投屏"), m_devPanel);
+    autoBox->setChecked(MainWindow::instance()->autoMirror());
+    connect(autoBox, &QCheckBox::toggled, MainWindow::instance(), &MainWindow::setAutoMirror);
+    devCol->addWidget(autoBox);
+
+    QHBoxLayout* devBtns = new QHBoxLayout(); devBtns->setSpacing(4);
+    auto refreshBtn = new QPushButton(QStringLiteral("刷新"), m_devPanel);
+    refreshBtn->setProperty("role", "aux"); refreshBtn->setCursor(Qt::PointingHandCursor);
+    connect(refreshBtn, &QPushButton::clicked, MainWindow::instance(), &MainWindow::syncDevices);
+    devBtns->addWidget(refreshBtn);
+    auto stopAllBtn = new QPushButton(QStringLiteral("全部断开"), m_devPanel);
+    stopAllBtn->setProperty("role", "aux"); stopAllBtn->setCursor(Qt::PointingHandCursor);
+    connect(stopAllBtn, &QPushButton::clicked, MainWindow::instance(), &MainWindow::requestStopAll);
+    devBtns->addWidget(stopAllBtn);
+    devCol->addLayout(devBtns);
+
+    m_devStatus = new QLabel(m_devPanel);
+    m_devStatus->setProperty("role", "section");
+    m_devStatus->setWordWrap(true);
+    devCol->addWidget(m_devStatus);
+
+    auto section = [col, this](const QString& t){
+        QLabel* l = new QLabel(t, m_side); l->setProperty("role", "section"); col->addWidget(l);
+    };
+    auto addBtn = [this, col](const QString& name, auto slot, const char* role = "aux") {
+        QPushButton* b = new QPushButton(name, m_side);
+        b->setProperty("role", role);
+        b->setCursor(Qt::PointingHandCursor);
+        connect(b, &QPushButton::clicked, this, slot);
+        col->addWidget(b);
+        return b;
+    };
+    section(QStringLiteral("画面"));
+    addBtn(QStringLiteral(" 截屏"), [this]{ takeScreenshot(); });
+    addBtn(QStringLiteral("⏺ 录屏"), [this]{ toggleRecord(); });
+    section(QStringLiteral("按键"));
+    addBtn(QStringLiteral("◀ 返回"), [this]{ m_input->back(); });
+    addBtn(QStringLiteral("⌂ 主页"), [this]{ m_input->home(); });
+    addBtn(QStringLiteral("⧉ 任务台"), [this]{ m_input->recents(); });
+    addBtn(QStringLiteral("🔊 音量+"), [this]{ m_input->volumeUp(); });
+    addBtn(QStringLiteral("🔉 音量-"), [this]{ m_input->volumeDown(); });
+    addBtn(QStringLiteral("⏻ 电源"), [this]{ m_input->power(); });
+    section(QStringLiteral("窗口"));
+    addBtn(QStringLiteral("⛶ 全屏"), [this]{ isFullScreen() ? showNormal() : showFullScreen(); });
+    addBtn(QStringLiteral("✕ 断开"), [this]{ emit disconnectRequested(m_serial); }, "danger");
+    col->addStretch(1);
+    root->addWidget(m_side);
+
+    m_expandBtn = new QPushButton(QStringLiteral("«"), central);
+    m_expandBtn->setProperty("role", "aux");
+    m_expandBtn->setFixedWidth(22);
+    m_expandBtn->hide();
+    connect(m_expandBtn, &QPushButton::clicked, this, &MirrorWindow::toggleSidebar);
+    root->addWidget(m_expandBtn);
+    setCentralWidget(central);
+    rebuildDeviceList();
+
+    m_statusLabel = new QLabel(QStringLiteral("连接中…"), this);
+    statusBar()->addWidget(m_statusLabel);
+    trace(QStringLiteral("buildUi end"));
+}
+
+void MirrorWindow::startMirror() {
+    if (m_connecting) return;
+    m_connecting = true;
+    trace(QStringLiteral("start %1 type=%2").arg(m_serial).arg((int)m_type));
+    m_imageStream->stop();
+    m_input->setSerial(m_serial);
+
+    const DeviceInfo info = m_deviceManager->queryInfo(DeviceInfo{m_serial, m_type});
+    if (info.width > 0 && info.height > 0) m_screen->setDeviceSize(info.width, info.height);
+
+    if (!m_decoder->open()) { m_connecting = false; return; }
+    if (m_type == DeviceType::Android) {
+        m_androidStream->start(m_serial);
+        // 优先视频流；5 秒无画面则图片流兜底
+        QTimer::singleShot(5000, this, [this]{
+            if (m_type == DeviceType::Android && !m_haveOrientation && !m_imageStream->isRunning())
+                startImageFallback();
+        });
+    } else {
+        if (!m_stream->start(m_serial)) { m_connecting = false; return; }
+    }
+    m_connecting = false;
+    m_statusLabel->setText(QStringLiteral("已连接：%1").arg(m_serial));
+    DeviceHub::instance()->setActive(m_serial, true);
+}
+
+void MirrorWindow::startImageFallback() {
+    if (m_serial.isEmpty() || m_imageStream->isRunning()) return;
+    m_statusLabel->setText(QStringLiteral("图片流模式：%1").arg(m_serial));
+    m_imageStream->start(m_serial, m_type);
+}
+
+void MirrorWindow::onFrameShown(const QImage& frame) {
+    m_recorder->feed(frame);
+    if (frame.isNull()) return;
+    // 坐标钳制跟随当前帧方向（横/竖屏），避免点击偏差
+    m_input->setDeviceSize(frame.width(), frame.height());
+    const bool land = frame.width() > frame.height();
+    if (!m_haveOrientation || land != m_landscape) {
+        m_landscape = land;
+        m_haveOrientation = true;
+        adaptToOrientation();
+    }
+}
+
+void MirrorWindow::adaptToOrientation() {
+    const QSize fs = m_screen->frameSize();
+    if (fs.isEmpty()) return;
+    const QRect avail = QGuiApplication::primaryScreen()->availableGeometry();
+    // 高度固定为屏幕 3/5，宽度按画面宽高比等比得出（锁定比例，不铺满）
+    const double h = qMin<double>(avail.height() - 40, avail.height() * 3 / 5);
+    const int w = qRound(h * fs.width() / fs.height());
+    const int ih = qRound(h) + 40;
+    const QPoint center = geometry().center();
+    resize(w + 190, ih);
+    move(qBound(avail.x(), center.x() - width() / 2, avail.right() - width()),
+         qBound(avail.y(), center.y() - height() / 2, avail.bottom() - height()));
+    trace(QStringLiteral("adapt %1 %2 -> %3x%4").arg(m_serial, m_landscape ? "land" : "port").arg(w).arg(qRound(h)));
+}
+
+void MirrorWindow::stopMirror() {
+    m_stream->stop();
+    m_imageStream->stop();
+    m_androidStream->stop();
+    m_recorder->stop();
+    m_decoder->close();
+    m_statusLabel->setText(QStringLiteral("已断开"));
+    DeviceHub::instance()->setActive(m_serial, false);
+}
+
+void MirrorWindow::rebuildDeviceList() {
+    if (!m_devTree) return;
+    m_devTree->clear();
+    QTreeWidgetItem* ag = new QTreeWidgetItem(m_devTree, {QStringLiteral("安卓")});
+    QTreeWidgetItem* hg = new QTreeWidgetItem(m_devTree, {QStringLiteral("鸿蒙")});
+    for (const DeviceInfo& d : DeviceHub::instance()->devices()) {
+        QTreeWidgetItem* parent = (d.type == DeviceType::Android) ? ag : hg;
+        const bool active = DeviceHub::instance()->isActive(d.serial);
+        const QString mark = (d.serial == m_serial) ? QStringLiteral("● ") : QString();
+        auto* it = new QTreeWidgetItem(parent, {
+            QStringLiteral("%1%2 [%3]").arg(mark, d.serial, active ? QStringLiteral("投屏中") : QStringLiteral("未投屏"))});
+        it->setData(0, Qt::UserRole, d.serial);
+    }
+    ag->setExpanded(true); hg->setExpanded(true);
+    int na = 0, nh = 0;
+    for (const DeviceInfo& d : DeviceHub::instance()->devices())
+        if (d.type == DeviceType::Android) ++na; else ++nh;
+    m_devStatus->setText(QStringLiteral("检测到 %1 台设备（安卓%2 / 鸿蒙%3）")
+        .arg(DeviceHub::instance()->devices().size()).arg(na).arg(nh));
+}
+
+void MirrorWindow::toggleSidebar() {
+    const bool show = !m_side->isVisible();
+    m_side->setVisible(show);
+    m_expandBtn->setVisible(!show);
+    adaptToOrientation();
+}
+
+// 设备面板窗口贴靠在投屏窗口正右侧，顶部与主窗口标题栏对齐
+// 注意：move() 对顶层窗口以外框左上角定位，setGeometry() 是客户区坐标，会导致标题栏偏高
+void MirrorWindow::placeDevPanel() {
+    const QRect fg = frameGeometry();
+    m_devPanel->move(fg.right() + 4, fg.top());
+    // 高度按外框差值补偿（标题栏 + 底边框），使面板底边与主窗口对齐
+    m_devPanel->resize(m_devPanel->width(),
+                       fg.height() - (m_devPanel->frameGeometry().height() - m_devPanel->height()));
+}
+
+void MirrorWindow::moveEvent(QMoveEvent* event) {
+    QMainWindow::moveEvent(event);
+    if (m_devPanel && m_devPanel->isVisible()) placeDevPanel();
+}
+
+void MirrorWindow::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    if (m_devPanel && m_devPanel->isVisible()) placeDevPanel();
+}
+
+void MirrorWindow::takeScreenshot() {
+    if (m_type == DeviceType::Android) {
+        const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("保存截屏"),
+            QStringLiteral("android_%1.png").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
+            QStringLiteral("PNG 图片 (*.png)"));
+        if (path.isEmpty()) return;
+        QProcess p; silenceConsole(&p);
+        p.start(DeviceManager::adbPath(), {"-s", m_serial, "exec-out", "screencap", "-p"});
+        p.waitForFinished(5000);
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly)) { f.write(p.readAllStandardOutput()); f.close(); }
+        statusBar()->showMessage(QStringLiteral("截屏已保存"), 4000);
+        return;
+    }
+    const QPixmap pm = m_screen->grab();
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("保存截图"),
+        QStringLiteral("screenshot_%1.png").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
+        QStringLiteral("PNG 图片 (*.png)"));
+    if (!path.isEmpty()) pm.save(path, "PNG");
+}
+
+void MirrorWindow::toggleRecord() {
+    if (m_recorder->isRecording()) {
+        m_recorder->stop();
+        statusBar()->showMessage(QStringLiteral("录屏已保存"), 5000);
+        return;
+    }
+    QSize sz = m_screen->frameSize();
+    if (sz.isEmpty()) { statusBar()->showMessage(QStringLiteral("无画面，无法录屏"), 3000); return; }
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("保存录屏"),
+        QStringLiteral("record_%1.h264").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
+        QStringLiteral("H.264 视频 (*.h264 *.264)"));
+    if (path.isEmpty()) return;
+    if (m_recorder->start(path, sz.width(), sz.height()))
+        statusBar()->showMessage(QStringLiteral("录屏中…再点「录屏」停止"), 5000);
+}
