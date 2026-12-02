@@ -22,6 +22,7 @@
 #include <QTreeWidget>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QKeyEvent>
 #include <QHeaderView>
 #include <QFileDialog>
 #include <QDateTime>
@@ -53,6 +54,22 @@ MirrorWindow::MirrorWindow(const QString& serial, DeviceType type, QWidget* pare
     m_screen->setInputController(m_input);
     m_recorder = new ScreenRecorder(this);
 
+    // 输入法（中文注入）双平台开启：鸿蒙走 uitest uiInput text，
+    // 安卓走 ADBKeyboard；关闭 IME 会导致 Windows 输入法被强制英文无法切换
+    m_screen->setImeEnabled(true);
+
+    // 键盘输入：缓冲静默后批量注入
+    m_kbdFlush = new QTimer(this);
+    m_kbdFlush->setSingleShot(true);
+    connect(m_kbdFlush, &QTimer::timeout, this, [this]{
+        if (m_kbdBuf.isEmpty() || !m_input || m_stopping) return;
+        const QString buf = m_kbdBuf;
+        m_kbdBuf.clear();
+        QString err;
+        if (!m_input->textFromQt(buf, &err) && !err.isEmpty())
+            statusBar()->showMessage(err, 6000);
+    });
+
     buildUi();
     Theme::applyDarkFrame(this);
     setWindowTitle(QStringLiteral("OmniCast — %1 [%2]").arg(serial,
@@ -60,6 +77,17 @@ MirrorWindow::MirrorWindow(const QString& serial, DeviceType type, QWidget* pare
 
     connect(m_decoder, &VideoDecoder::frameDecoded, m_screen, &ScreenWidget::setFrame);
     connect(m_screen, &ScreenWidget::frameShown, this, &MirrorWindow::onFrameShown);
+    // 键盘/输入法事件来自画面控件（焦点所在），统一映射到手机
+    connect(m_screen, &ScreenWidget::keyCaptured, this, &MirrorWindow::handleKey);
+    connect(m_screen, &ScreenWidget::textCommitted, this, [this](const QString& s){
+        m_kbdBuf += s;
+        m_kbdFlush->start(300);
+    });
+    // ADBKeyboard 安装/切换进度 → 状态栏
+    if (m_input)
+        connect(m_input, &InputController::imeStatus, this, [this](const QString& m){
+            statusBar()->showMessage(m, 15000);
+        });
     connect(m_stream, &ScreenStream::videoFailed, this, &MirrorWindow::startImageFallback);
     connect(m_imageStream, &ImageStream::frameReady, m_screen, &ScreenWidget::setFrame);
     connect(m_androidStream, &AndroidStream::frameReady, m_screen, &ScreenWidget::setFrame);
@@ -97,7 +125,7 @@ void MirrorWindow::buildUi() {
     QHBoxLayout* hdr = new QHBoxLayout(); hdr->setSpacing(4);
     auto hbtn = [this, hdr](const QString& t, auto slot, int w = 0){
         QPushButton* b = new QPushButton(t, m_side); b->setProperty("role", "aux");
-        b->setCursor(Qt::PointingHandCursor); if (w) b->setFixedWidth(w);
+        b->setCursor(Qt::PointingHandCursor); b->setFocusPolicy(Qt::NoFocus); if (w) b->setFixedWidth(w);
         connect(b, &QPushButton::clicked, this, slot); hdr->addWidget(b); return b;
     };
     hbtn(QStringLiteral("»"), [this]{ toggleSidebar(); }, 30);
@@ -109,6 +137,7 @@ void MirrorWindow::buildUi() {
     // 设备面板：独立的关联工具窗，展开时停靠在投屏窗口右侧
     m_devToggle = new QPushButton(QStringLiteral("展开设备列表"), m_side);
     m_devToggle->setProperty("role", "aux");
+    m_devToggle->setFocusPolicy(Qt::NoFocus);
     m_devToggle->setCursor(Qt::PointingHandCursor);
     connect(m_devToggle, &QPushButton::clicked, this, [this]{
         if (m_devPanel->isVisible()) {
@@ -156,6 +185,7 @@ void MirrorWindow::buildUi() {
     QHBoxLayout* devBtns = new QHBoxLayout(); devBtns->setSpacing(4);
     auto refreshBtn = new QPushButton(QStringLiteral("刷新"), m_devPanel);
     refreshBtn->setProperty("role", "aux"); refreshBtn->setCursor(Qt::PointingHandCursor);
+    refreshBtn->setFocusPolicy(Qt::NoFocus);
     connect(refreshBtn, &QPushButton::clicked, this, [this]{
         WirelessManager::instance()->reconnectNow();   // 刷新同时触发无线重连
         MainWindow::instance()->syncDevices();
@@ -163,6 +193,7 @@ void MirrorWindow::buildUi() {
     devBtns->addWidget(refreshBtn);
     auto stopAllBtn = new QPushButton(QStringLiteral("全部断开"), m_devPanel);
     stopAllBtn->setProperty("role", "aux"); stopAllBtn->setCursor(Qt::PointingHandCursor);
+    stopAllBtn->setFocusPolicy(Qt::NoFocus);
     connect(stopAllBtn, &QPushButton::clicked, MainWindow::instance(), &MainWindow::requestStopAll);
     devBtns->addWidget(stopAllBtn);
     devCol->addLayout(devBtns);
@@ -170,6 +201,7 @@ void MirrorWindow::buildUi() {
     // 无线投屏：USB 一键切换 / 手动 ip:port 连接
     auto wlanBtn = new QPushButton(QStringLiteral("📶 无线投屏"), m_devPanel);
     wlanBtn->setProperty("role", "aux"); wlanBtn->setCursor(Qt::PointingHandCursor);
+    wlanBtn->setFocusPolicy(Qt::NoFocus);
     connect(wlanBtn, &QPushButton::clicked, this, [this]{
         WirelessDialog dlg(m_devPanel);
         dlg.exec();
@@ -189,6 +221,7 @@ void MirrorWindow::buildUi() {
         QPushButton* b = new QPushButton(name, m_side);
         b->setProperty("role", role);
         b->setCursor(Qt::PointingHandCursor);
+        b->setFocusPolicy(Qt::NoFocus);   // 不抢键盘焦点，空格/回车始终映射到手机
         connect(b, &QPushButton::clicked, this, slot);
         col->addWidget(b);
         return b;
@@ -249,13 +282,17 @@ void MirrorWindow::startMirror() {
         if (!m_stream->start(m_serial, 5000, DeviceManager::isWirelessSerial(m_serial))) { m_connecting = false; return; }
     }
     m_connecting = false;
-    m_statusLabel->setText(QStringLiteral("已连接：%1").arg(m_serial));
+    m_statusLabel->setText(QStringLiteral("已连接：%1　|　键盘输入已映射，可直接打字/回车/退格/方向键")
+                               .arg(m_serial));
     DeviceHub::instance()->setActive(m_serial, true);
 }
 
 void MirrorWindow::startImageFallback() {
     if (m_serial.isEmpty() || m_imageStream->isRunning()) return;
-    m_statusLabel->setText(QStringLiteral("图片流模式：%1").arg(m_serial));
+    if (DeviceManager::isWirelessSerial(m_serial))
+        m_statusLabel->setText(QStringLiteral("图片流模式：%1（无线较慢，首帧可能需 30~60 秒）").arg(m_serial));
+    else
+        m_statusLabel->setText(QStringLiteral("图片流模式：%1").arg(m_serial));
     m_imageStream->start(m_serial, m_type);
 }
 
@@ -293,6 +330,7 @@ void MirrorWindow::stopMirror() {
     m_androidStream->stop();
     m_recorder->stop();
     m_decoder->close();
+    if (m_input) m_input->restoreIme();   // 若安卓被 ADBKeyboard 接管则还原原输入法
     m_statusLabel->setText(QStringLiteral("已断开"));
     DeviceHub::instance()->setActive(m_serial, false);
 }
@@ -366,6 +404,27 @@ void MirrorWindow::closeEvent(QCloseEvent* event) {
         emit disconnectRequested(m_serial);
     }
     QMainWindow::closeEvent(event);
+}
+
+// 键盘输入映射：控制键直接注入，可打印字符缓冲后批量注入
+void MirrorWindow::keyPressEvent(QKeyEvent* event) {
+    handleKey(event);
+    QMainWindow::keyPressEvent(event);
+}
+
+void MirrorWindow::handleKey(QKeyEvent* event) {
+    if (m_input && !m_connecting && !m_stopping) {
+        // Ctrl/Alt/Meta 组合键留给宿主，不映射到手机
+        const int mods = event->modifiers();
+        if (!(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+            if (m_input->keyFromQt(event->key(), mods)) return;
+            const QString t = event->text();
+            if (!t.isEmpty() && t.at(0).isPrint()) {
+                m_kbdBuf += t;
+                m_kbdFlush->start(300);   // 静默 300ms 后一次注入
+            }
+        }
+    }
 }
 
 // 设备面板被标题栏 X 关闭时，同步「展开/收起设备列表」按钮文字

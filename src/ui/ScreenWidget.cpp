@@ -10,6 +10,9 @@ ScreenWidget::ScreenWidget(QWidget* parent) : QWidget(parent) {
     setMouseTracking(true);
     setMinimumSize(320, 480);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    // 键盘输入：画面区可聚焦。IME 默认关闭（安卓直通），鸿蒙窗口显式开启
+    setFocusPolicy(Qt::StrongFocus);
+    setAttribute(Qt::WA_InputMethodEnabled, false);
 }
 
 void ScreenWidget::setInputController(InputController* input) {
@@ -38,6 +41,30 @@ QRect ScreenWidget::frameRect() const {
 
 void ScreenWidget::zoomBy(double factor) {
     m_zoom = qBound(0.2, m_zoom * factor, 6.0);
+    update();
+}
+
+// 键盘与输入法：交给投屏窗口映射到手机
+void ScreenWidget::keyPressEvent(QKeyEvent* event) {
+    emit keyCaptured(event);
+}
+
+void ScreenWidget::inputMethodEvent(QInputMethodEvent* event) {
+    // PC 输入法提交的文本（拼音整句/中文字符）
+    if (!event->commitString().isEmpty())
+        emit textCommitted(event->commitString());
+    event->accept();
+}
+
+QVariant ScreenWidget::inputMethodQuery(Qt::InputMethodQuery query) const {
+    // 仅鸿蒙接受输入法（中文注入）；安卓关闭 IME，恢复键盘直通行为
+    if (query == Qt::ImEnabled) return m_imeEnabled;
+    return QWidget::inputMethodQuery(query);
+}
+
+void ScreenWidget::setImeEnabled(bool on) {
+    m_imeEnabled = on;
+    setAttribute(Qt::WA_InputMethodEnabled, on);
     update();
 }
 

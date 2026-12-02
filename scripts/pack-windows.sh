@@ -24,6 +24,8 @@ for d in platforms imageformats styles iconengines generic tls networkinformatio
   [ -d "$BUILD/$d" ] && cp -r "$BUILD/$d" "$DIST/"
 done
 cp -r server "$DIST/"                            # 设备侧采集 so（随仓库分发）
+mkdir -p "$DIST/apk"                             # 安卓中文输入用的 ADBKeyboard
+cp resources/apk/ADBKeyboard.apk "$DIST/apk/"
 mkdir -p "$DIST/hdc"                            # 随包 hdc，免配置
 cp "$HDC/hdc.exe" "$HDC/libusb_shared.dll" "$DIST/hdc/"
 mkdir -p "$DIST/scrcpy"                          # 随包 scrcpy+adb，安卓投屏免配置

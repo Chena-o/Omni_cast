@@ -38,10 +38,11 @@ private:
     void runDecode();     // 本地文件 → QImage → 渲染
     bool captureTo(int slot);
     int slotInState(SlotState s, int prefer = -1) const;
-    static QString execHdc(const QString& args, int* exitCode = nullptr);
+    QString execHdc(const QString& args, int* exitCode = nullptr);
 
     QString m_serial;
     DeviceType m_type = DeviceType::Harmony;
+    int m_seq = 0;   // 实例序号：临时文件名隔离，多窗口互不覆盖
     QString m_remotePath[2];
     QString m_localPath[2];
     std::atomic<bool> m_running {false};

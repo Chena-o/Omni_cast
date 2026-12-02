@@ -231,9 +231,11 @@ void MainWindow::openDevice(const DeviceInfo& info) {
     connect(w, &MirrorWindow::openRequested, this, [this](const QString& s){
         for (const DeviceInfo& d : DeviceHub::instance()->devices()) if (d.serial == s) { openDevice(d); break; }
     });
+    // 先占位再启动：startMirror 内部会触发 setActive→syncDevices 重入，
+    // 若此时映射表里没有本设备会再次 openDevice，产生重复窗口（导致退出清理崩溃）
+    m_mirrors.insert(info.serial, w);
     w->show();
     w->startMirror();
-    m_mirrors.insert(info.serial, w);
 }
 
 void MainWindow::closeDevice(const QString& serial) {

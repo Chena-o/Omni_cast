@@ -25,6 +25,8 @@ signals:
 
 private:
     void run();
+    void runScrcpy();        // scrcpy server 模式：断线自动重试外层
+    bool runScrcpyOnce();    // 单次会话；返回 false 表示失败可重试
     QString m_serial;
     int m_maxDim = 1280;
     bool m_wireless = false;
