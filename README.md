@@ -1,72 +1,85 @@
 # OmniCast
 
-鸿蒙手机（HarmonyOS NEXT / 7.0）USB 投屏与控制桌面客户端，对标 scrcpy。
+鸿蒙 / 安卓手机 USB 投屏与控制桌面客户端（Windows），对标 scrcpy。
 
-## MVP 功能
+- **鸿蒙（HarmonyOS NEXT / OpenHarmony）**：hdc + 设备侧采集服务 + gRPC H.264 视频流
+- **安卓（Android）**：内置 adb，`screenrecord` H.264 流
+- 视频流不可用时自动降级为**图片流**兜底（三段流水线并行，约 1.8 fps），控制不受影响
 
-- USB 连接鸿蒙手机，实时投屏到桌面
-- 鼠标点击、滑动直接操控手机
+## 功能
+
+| 分类 | 功能 |
+|------|------|
+| 投屏 | 双管线实时投屏；横竖屏自动适配（方向变化重启编码会话）；画面缩放（±/1:1/滚轮）；窗口高度取屏幕 3/5 并锁定宽高比 |
+| 控制 | 鼠标单击 = 触摸点击，按住拖动 = 滑动；返回 / 主页 / 任务台 / 音量± / 电源 |
+| 多设备 | 每 2 秒热插拔检测；插入自动投屏（可关）；每台设备独立窗口；拔出自动关闭 |
+| 设备面板 | 侧栏「展开设备列表」→ 右侧关联窗口（随主窗移动/缩放），含设备树、刷新、全部断开 |
+| 兜底 | 无设备连接时显示设备列表窗口，插入后自动隐藏 |
+| 画面工具 | 截屏（PNG）、录屏（H.264 裸流） |
+| 外观 | 深色主题 + Windows 深色标题栏 + 自定义图标；托盘常驻 |
+| 稳定性 | 「全部断开」强杀采集子进程且不重新枚举设备，UI 不阻塞 |
 
 ## 技术栈
 
-- **客户端**：Qt 6（QWidget）
-- **视频解码**：FFmpeg（H.264）
-- **设备通信**：HDC 工具链（HarmonyOS Device Connector）
-- **构建**：CMake
-
-## 环境依赖
-
-| 依赖 | 说明 |
-|------|------|
-| Qt 6.x（含 CMake、MinGW/MSVC 编译器） | 客户端 UI 与渲染 |
-| FFmpeg 开发库（libavcodec/format/util/swscale） | 视频解码，建议 vcpkg 安装 |
-| gRPC + protobuf | gRPC 客户端（与设备侧采集服务通信），建议 vcpkg 安装 |
-| HDC（华为 DevEco Studio / Command Line Tools 自带） | 设备连接，需在 PATH 中 |
-
-> 推荐用 vcpkg 一键安装三件套：
-> `vcpkg install ffmpeg grpc qt6`（按需选择 x64-windows）
-
-## 打包（Windows 可执行文件）
-
-最终交付物为 Windows 可执行程序，打包流程：
-
-1. Release 编译：`cmake --build build --config Release`
-2. Qt 依赖收集：`windeployqt OmniCast.exe`
-3. 收集 FFmpeg / gRPC / protobuf 的 DLL（从 vcpkg 安装目录）
-4. 收集 HDC 工具链（或要求用户预装，`hdc.exe` 及依赖）
-5. 用 Inno Setup / NSIS 打包成安装包，或打包成绿色 zip
-
-**注意**：投屏依赖设备侧的 `libscreen_casting.z.so`（scrcpy server，从 HOScrcpy SDK 提取），
-需随程序一并分发，客户端运行时自动 push 到设备。
-
-## 构建
-
-> 完整的环境搭建与编译步骤见 [docs/build-guide.md](docs/build-guide.md)。
-
-```bash
-cmake -B build -S .
-cmake --build build
-```
-
-Windows 下若 FFmpeg 不在 pkg-config 路径，可用 vcpkg：
-
-```bash
-vcpkg install ffmpeg[avcodec,avformat,swscale]:x64-windows
-cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
-```
+Qt 6（Widgets/Network）· FFmpeg（H.264 解码）· gRPC + protobuf（设备侧采集通信）· CMake + Ninja · MinGW-w64
 
 ## 目录结构
 
 ```
-src/core/   # 设备管理、视频流、解码、输入控制
-src/ui/     # 主窗口、渲染控件
-docs/       # 架构设计文档
+src/core/     设备枚举(DeviceManager/DeviceHub)、鸿蒙视频流(ScreenStream)、
+              安卓视频流(AndroidStream)、图片流兜底(ImageStream)、
+              解码(VideoDecoder)、输入注入(InputController)、录屏(ScreenRecorder)
+src/ui/       投屏窗口(MirrorWindow)、生命周期与兜底窗口(MainWindow)、
+              渲染控件(ScreenWidget)、深色主题(Theme)
+src/proto/    设备侧采集服务 gRPC 协议
+server/       设备侧采集 so（libscrcpy_server_unix_6.4.z.so，运行时自动 push 到设备）
+resources/    应用图标（ico/png）、rc、qrc
+scripts/      pack-windows.sh（打包）、make_icon.py（生成图标）
+docs/         架构、构建指南、7.0 兼容性分析、逆向分析、需求文档
 ```
+
+## 构建
+
+> 完整环境搭建步骤见 [docs/build-guide.md](docs/build-guide.md)。
+
+依赖：Qt 6（MinGW 版）、CMake 3.21+、Ninja、MinGW-w64、FFmpeg 与 gRPC/protobuf 开发库（Windows 上可用 MSYS2 `mingw-w64-x86_64-{ffmpeg,grpc,protobuf}`，通过 pkg-config 发现）、HDC 工具链。
+
+```bash
+export PATH="<Qt>/Tools/mingw1510_64/bin:<Qt>/6.12.1/mingw_64/bin:/c/msys64/mingw64/bin:$PATH"
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+构建后设备侧 `server/` 会自动拷贝到 `build/`，可直接运行 `build/OmniCast.exe`（运行时 DLL 需先用 windeployqt 收集到该目录）。
+
+## 打包（Windows 绿色包）
+
+```bash
+bash scripts/pack-windows.sh
+```
+
+产出 `dist/OmniCast/`（免安装目录）与 `dist/OmniCast-windows.zip`，内置 Qt/FFmpeg/gRPC 全部 DLL、Qt 插件、设备侧 so、hdc、scrcpy+adb，解压即用。
+
+> 脚本内的 `QT_BIN / MSYS / HDC` 路径为当前开发机配置，换机器需按实际安装路径调整。
+
+## 使用
+
+1. 手机开启开发者模式与 USB 调试，数据线连接电脑（首次需在手机上允许调试）
+2. 双击 `OmniCast.exe`，程序自动检测并投屏
+3. 鼠标点击/拖动操控手机；侧栏按钮执行按键、截屏、录屏、缩放等操作
+
+## 已知限制
+
+- **OpenHarmony 7.0 视频流不可用**：现有 server 的 `VirtualScreenOption` 结构体布局与 7.0 不兼容（`CreateVirtualScreen` ABI 变化），当前自动走图片流。拿到匹配 7.0 的 server 后视频流无需改动即可恢复，详见 [docs/7.0-compat.md](docs/7.0-compat.md)
+- **图片流帧率上限约 2 fps**：设备侧 `snapshot_display` 单次约 0.5 秒，降分辨率无效；已用三段流水线把 1.48 fps 提到 1.86 fps
+- 键盘/中文输入、剪贴板同步、文件传输、无线投屏尚未实现
+- 仅支持 Windows 10/11
 
 ## 开发计划
 
-- [ ] M1 可行性验证：HDC 屏幕采集 + 端口转发 + uinput 注入
-- [ ] M2 MVP：投屏 + 鼠标点击/滑动控制
-- [ ] M3 完善：录屏、剪贴板、文件传输、无线模式
+- [x] M1 可行性验证：HDC 屏幕采集 + 端口转发 + 输入注入
+- [x] M2 MVP：投屏 + 鼠标控制 + 多设备热插拔
+- [ ] M3 完善：键盘/中文输入、剪贴板、文件传输、无线模式
+- [ ] M4 发布：7.0 视频流适配、稳定性优化
 
-详见 [docs/architecture.md](docs/architecture.md) 与项目根目录 `需求文档.md`。
+详见 [docs/architecture.md](docs/architecture.md) 与 [docs/需求文档.md](docs/需求文档.md)。
