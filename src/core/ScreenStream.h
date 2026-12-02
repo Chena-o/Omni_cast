@@ -24,7 +24,7 @@ public:
     ~ScreenStream() override;
 
     // 开始投屏：部署采集服务并建立 gRPC 连接，开始接收视频流
-    bool start(const QString& serial, int localPort = 5000);
+    bool start(const QString& serial, int localPort = 5000, bool wireless = false);
     void stop();
 
     bool isRunning() const;
@@ -45,9 +45,9 @@ signals:
 
 private:
     // 部署步骤（同步执行，返回是否成功）
-    bool deploy(const QString& serial, int localPort);
+    bool deploy(const QString& serial, int localPort, bool wireless = false);
     bool pushServer(const QString& serial);
-    bool startDaemon(const QString& serial, int port);
+    bool startDaemon(const QString& serial, int port, bool wireless = false);
     bool forwardPort(const QString& serial, int port);
     static void cleanup(const QString& serial, int port);
 

@@ -63,6 +63,7 @@ QList<DeviceInfo> DeviceManager::listHarmony() {
         DeviceInfo info;
         info.serial = s;
         info.type = DeviceType::Harmony;
+        info.wireless = isWirelessSerial(s);
         result.append(info);
     }
     return result;
@@ -84,6 +85,37 @@ QList<DeviceInfo> DeviceManager::listAndroid() {
         }
     }
     return result;
+}
+
+// ---------------- 鸿蒙无线（TCP）----------------
+bool DeviceManager::isWirelessSerial(const QString& serial) {
+    static const QRegularExpression re(QStringLiteral(R"(^\d{1,3}(\.\d{1,3}){3}:\d+$)"));
+    return re.match(serial.trimmed()).hasMatch();
+}
+
+QString DeviceManager::harmonyIp(const QString& serial) {
+    const QString out = runHdc(QString("-t %1 shell ifconfig wlan0").arg(serial));
+    static const QRegularExpression re(QStringLiteral(R"(inet addr:(\d+\.\d+\.\d+\.\d+))"));
+    const auto m = re.match(out);
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+bool DeviceManager::enableHarmonyTcp(const QString& serial, int port) {
+    // tmode port 会让设备侧 hdcd 重启并监听 TCP，USB 目标随后消失
+    const QString out = runHdc(QString("-t %1 tmode port %2").arg(serial).arg(port));
+    return !out.contains(QStringLiteral("Fail"), Qt::CaseInsensitive)
+        && !out.contains(QStringLiteral("error"), Qt::CaseInsensitive)
+        && !out.contains(QStringLiteral("Unknown"), Qt::CaseInsensitive);
+}
+
+bool DeviceManager::connectHarmonyTcp(const QString& ipPort) {
+    const QString out = runHdc(QString("tconn %1").arg(ipPort));
+    return out.contains(QStringLiteral("OK"), Qt::CaseInsensitive)
+        || out.contains(QStringLiteral("Connect"), Qt::CaseInsensitive);
+}
+
+void DeviceManager::disconnectHarmonyTcp(const QString& ipPort) {
+    runHdc(QString("tconn %1 -remove").arg(ipPort));
 }
 
 QList<DeviceInfo> DeviceManager::listDevices() {

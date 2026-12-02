@@ -16,6 +16,7 @@ struct DeviceInfo {
     int width = 0;
     int height = 0;
     int battery = -1;
+    bool wireless = false;   // 序列号为 ip:port 形式（TCP 连接）
 
     QString typeName() const {
         return type == DeviceType::Android ? QStringLiteral("Android") : QStringLiteral("HarmonyOS");
@@ -41,6 +42,13 @@ public:
 
     static QString runHdc(const QString& args, int* exitCode = nullptr);
     static QString runAdb(const QString& args, int* exitCode = nullptr);
+
+    // ---------------- 鸿蒙无线（TCP）----------------
+    static bool isWirelessSerial(const QString& serial);      // 形如 192.168.1.10:5555
+    static QString harmonyIp(const QString& serial);          // 取设备 wlan0 的 IP
+    static bool enableHarmonyTcp(const QString& serial, int port);  // hdc tmode port N
+    static bool connectHarmonyTcp(const QString& ipPort);     // hdc tconn ip:port
+    static void disconnectHarmonyTcp(const QString& ipPort);  // hdc tconn ip:port -remove
 
 private:
     QList<DeviceInfo> listHarmony();

@@ -56,7 +56,7 @@ QString ScreenStream::execHdc(const QString& args, int* exitCode) {
     return out + err;
 }
 
-bool ScreenStream::start(const QString& serial, int localPort) {
+bool ScreenStream::start(const QString& serial, int localPort, bool wireless) {
     {
         QFile f(QCoreApplication::applicationDirPath() + "/debug.log");
         if (f.open(QIODevice::Append)) {
@@ -71,7 +71,7 @@ bool ScreenStream::start(const QString& serial, int localPort) {
     m_localPort = localPort;
 
     // 1. 部署设备侧采集服务
-    if (!deploy(serial, localPort)) {
+    if (!deploy(serial, localPort, wireless)) {
         return false;
     }
 
@@ -95,12 +95,12 @@ void ScreenStream::stop() {
 }
 
 // ---------------------------------------------------------------- 部署
-bool ScreenStream::deploy(const QString& serial, int localPort) {
+bool ScreenStream::deploy(const QString& serial, int localPort, bool wireless) {
     if (!pushServer(serial)) {
         emit errorOccurred(QStringLiteral("推送采集服务失败"));
         return false;
     }
-    if (!startDaemon(serial, localPort)) {
+    if (!startDaemon(serial, localPort, wireless)) {
         emit errorOccurred(QStringLiteral("启动采集服务失败"));
         return false;
     }
@@ -138,15 +138,17 @@ bool ScreenStream::pushServer(const QString& serial) {
     return true;
 }
 
-bool ScreenStream::startDaemon(const QString& serial, int port) {
+bool ScreenStream::startDaemon(const QString& serial, int port, bool wireless) {
     // 参数与 HOScrcpy SDK（HosRemoteConfig.getParams）对齐：
     //   -scale 1 -frameRate 60 -bitRate <bps> -p <port> -iFrameInterval 2000
-    // 后台启动 + 输出重定向，避免 daemon 继承 stdout 管道导致 hdc 阻塞
+    // 无线场景降码率/帧率，避免 Wi-Fi 带宽不足导致卡顿
+    const int fps = wireless ? 30 : 60;
+    const int bitRate = wireless ? 3145728 : 8388608;   // 3Mbps / 8Mbps
     const QString cmd = QString(
         "/system/bin/uitest start-daemon singleness "
         "--extension-name libscreen_casting.z.so "
-        "-scale 1 -frameRate 60 -bitRate 8388608 -p %1 -iFrameInterval 2000 "
-        "> /dev/null 2>&1 &").arg(port);
+        "-scale 1 -frameRate %1 -bitRate %2 -p %3 -iFrameInterval 2000 "
+        "> /dev/null 2>&1 &").arg(fps).arg(bitRate).arg(port);
     execHdc(QString("-t %1 shell \"%2\"").arg(serial, cmd));
     return true;
 }

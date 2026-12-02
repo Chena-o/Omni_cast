@@ -3,6 +3,7 @@
 #include "Theme.h"
 #include "core/DeviceManager.h"
 #include "core/DeviceHub.h"
+#include "core/WirelessManager.h"
 
 #include <QSystemTrayIcon>
 #include <QMenu>
@@ -109,7 +110,12 @@ void MainWindow::syncDevices() {
     QSet<QString> current;
     for (const DeviceInfo& d : devs) current.insert(d.serial);
 
-    for (const QString& s : m_known) if (!current.contains(s)) closeDevice(s);
+    // 无线设备断线不立即关窗：交给 WirelessManager 自动重连，避免窗口闪断
+    for (const QString& s : m_known) {
+        if (current.contains(s)) continue;
+        if (WirelessManager::instance()->isKnownWireless(s)) continue;
+        closeDevice(s);
+    }
     for (const DeviceInfo& d : devs) {
         if (!m_known.contains(d.serial)) {
             m_known.insert(d.serial);

@@ -48,6 +48,7 @@ add_executable(OmniCast WIN32
     src/main.cpp
     src/core/DeviceManager.cpp
     src/core/DeviceHub.cpp
+    src/core/WirelessManager.cpp
     src/core/ScreenStream.cpp
     src/core/AndroidStream.cpp
     src/core/ImageStream.cpp
@@ -57,6 +58,7 @@ add_executable(OmniCast WIN32
     src/ui/MainWindow.cpp
     src/ui/MirrorWindow.cpp
     src/ui/ScreenWidget.cpp
+    src/ui/WirelessDialog.cpp
     resources/app.rc
     resources/icons.qrc
     ${GEN_DIR}/scrcpy.pb.cc

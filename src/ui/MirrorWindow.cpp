@@ -1,6 +1,7 @@
 #include "MirrorWindow.h"
 
 #include "ScreenWidget.h"
+#include "WirelessDialog.h"
 #include "Theme.h"
 #include "core/ScreenStream.h"
 #include "core/ImageStream.h"
@@ -181,6 +182,10 @@ void MirrorWindow::buildUi() {
     addBtn(QStringLiteral("🔉 音量-"), [this]{ m_input->volumeDown(); });
     addBtn(QStringLiteral("⏻ 电源"), [this]{ m_input->power(); });
     section(QStringLiteral("窗口"));
+    addBtn(QStringLiteral("📶 无线投屏"), [this]{
+        WirelessDialog dlg(this);
+        dlg.exec();
+    });
     addBtn(QStringLiteral("⛶ 全屏"), [this]{ isFullScreen() ? showNormal() : showFullScreen(); });
     addBtn(QStringLiteral("✕ 断开"), [this]{ emit disconnectRequested(m_serial); }, "danger");
     col->addStretch(1);
@@ -219,7 +224,7 @@ void MirrorWindow::startMirror() {
                 startImageFallback();
         });
     } else {
-        if (!m_stream->start(m_serial)) { m_connecting = false; return; }
+        if (!m_stream->start(m_serial, 5000, DeviceManager::isWirelessSerial(m_serial))) { m_connecting = false; return; }
     }
     m_connecting = false;
     m_statusLabel->setText(QStringLiteral("已连接：%1").arg(m_serial));
@@ -280,7 +285,9 @@ void MirrorWindow::rebuildDeviceList() {
         const bool active = DeviceHub::instance()->isActive(d.serial);
         const QString mark = (d.serial == m_serial) ? QStringLiteral("● ") : QString();
         auto* it = new QTreeWidgetItem(parent, {
-            QStringLiteral("%1%2 [%3]").arg(mark, d.serial, active ? QStringLiteral("投屏中") : QStringLiteral("未投屏"))});
+            QStringLiteral("%1%2%3 [%4]").arg(mark, d.serial,
+                d.wireless ? QStringLiteral(" 📶") : QString(),
+                active ? QStringLiteral("投屏中") : QStringLiteral("未投屏"))});
         it->setData(0, Qt::UserRole, d.serial);
     }
     ag->setExpanded(true); hg->setExpanded(true);
