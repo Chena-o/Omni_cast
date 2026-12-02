@@ -83,3 +83,11 @@ bash scripts/pack-windows.sh
 - [ ] M4 发布：7.0 视频流适配、稳定性优化
 
 详见 [docs/architecture.md](docs/architecture.md) 与 [docs/需求文档.md](docs/需求文档.md)。
+
+## 许可证
+
+本项目采用 **GPL-3.0-or-later**，Copyright (C) 2026 chenao_mt。全文见 [LICENSE](LICENSE)。
+
+选用 GPL-3.0 的原因：发布包内附的 FFmpeg 为启用 x264/x265 的 GPL 构建，动态链接后整体二进制受 GPL 约束。
+
+第三方组件（Qt、FFmpeg、gRPC/protobuf、HOScrcpy 设备侧 so、hdc、scrcpy/adb）的许可与分发注意事项见 [THIRD-PARTY.md](THIRD-PARTY.md)。
