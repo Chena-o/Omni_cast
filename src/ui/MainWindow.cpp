@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "MirrorWindow.h"
+#include "WirelessDialog.h"
 #include "Theme.h"
 #include "core/DeviceManager.h"
 #include "core/DeviceHub.h"
@@ -8,8 +9,11 @@
 #include <QSystemTrayIcon>
 #include <QMenu>
 #include <QIcon>
+#include <QMessageBox>
+#include <QEvent>
 #include <QApplication>
 #include <QTreeWidget>
+#include <QComboBox>
 #include <QCheckBox>
 #include <QLabel>
 #include <QPushButton>
@@ -23,19 +27,38 @@ MainWindow::MainWindow(QObject* parent) : QObject(parent) {
     s_inst = this;
     buildFallbackUi();
     connect(DeviceHub::instance(), &DeviceHub::changed, this, &MainWindow::syncDevices);
+    // 启动流程：先展示设备列表（记录现有设备，不自动开口投屏窗口）
+    m_startup = true;
     syncDevices();
+    m_startup = false;
+    showFallback(true);
+
+    // 设备列表页展示无线重连进度（状态行）
+    connect(WirelessManager::instance(), &WirelessManager::reconnectStatus, this, [this](const QString& msg){
+        if (m_fallback && m_fallback->isVisible()) m_status->setText(msg);
+    });
+    // 无线连接成功（手动/USB切换）→ 自动打开该设备的投屏窗口
+    connect(WirelessManager::instance(), &WirelessManager::wirelessConnected, this, [this](const QString& ipPort){
+        for (const DeviceInfo& d : DeviceHub::instance()->devices())
+            if (d.serial == ipPort) { openDevice(d); break; }
+    });
 
     // 独立管理窗口已并入投屏窗侧栏；保留托盘入口用于退出程序
     if (QSystemTrayIcon::isSystemTrayAvailable()) {
-        auto* tray = new QSystemTrayIcon(this);
+        m_tray = new QSystemTrayIcon(this);
         auto* menu = new QMenu;
         QAction* quit = menu->addAction(QStringLiteral("退出 OmniCast"));
         connect(quit, &QAction::triggered, qApp, &QCoreApplication::quit);
-        tray->setContextMenu(menu);
-        tray->setIcon(QIcon(":/icons/app.png"));
-        tray->setToolTip(QStringLiteral("OmniCast（设备面板已集成在投屏窗口）"));
-        tray->show();
+        m_tray->setContextMenu(menu);
+        m_tray->setIcon(QIcon(":/icons/app.png"));
+        m_tray->setToolTip(QStringLiteral("OmniCast（设备面板已集成在投屏窗口）"));
+        m_tray->show();
     }
+    // 退出前移除托盘图标 + 断开所有无线连接（保留记录，下次启动自动重连）
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this]{
+        if (m_tray) m_tray->hide();
+        WirelessManager::instance()->disconnectAll();
+    });
 }
 
 MainWindow::~MainWindow() {
@@ -45,8 +68,10 @@ MainWindow::~MainWindow() {
 // 兜底窗口：无设备连接时展示，避免程序在后台"毫无反应"
 void MainWindow::buildFallbackUi() {
     m_fallback = new QWidget(nullptr, Qt::Window);
-    m_fallback->setWindowTitle(QStringLiteral("OmniCast — 设备列表"));
-    m_fallback->resize(400, 520);
+    m_fallback->setWindowTitle(QStringLiteral("OmniCast — 设备列表（点击设备开始投屏）"));
+    m_fallback->setMinimumSize(460, 640);
+    m_fallback->resize(480, 700);
+    m_fallback->installEventFilter(this);   // 拦截标题栏关闭按钮 → 退出确认
     Theme::applyDarkFrame(m_fallback);
 
     auto* lay = new QVBoxLayout(m_fallback);
@@ -55,44 +80,110 @@ void MainWindow::buildFallbackUi() {
     connect(m_auto, &QCheckBox::toggled, this, &MainWindow::setAutoMirror);
     lay->addWidget(m_auto);
 
+    // 连接方式过滤：全部 / USB / 无线
+    m_connFilter = new QComboBox(m_fallback);
+    m_connFilter->addItems({QStringLiteral("全部连接"), QStringLiteral("USB 连接"), QStringLiteral("无线连接")});
+    connect(m_connFilter, &QComboBox::currentIndexChanged, this, [this](int){ updateFallback(DeviceHub::instance()->devices()); });
+    lay->addWidget(m_connFilter);
+
     m_tree = new QTreeWidget(m_fallback);
     m_tree->setHeaderHidden(true);
+    m_tree->setRootIsDecorated(true);
+    m_tree->setCursor(Qt::PointingHandCursor);
+    connect(m_tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it, int){
+        const QString serial = it->data(0, Qt::UserRole).toString();
+        if (serial.isEmpty()) return;   // 分组行
+        for (const DeviceInfo& d : DeviceHub::instance()->devices())
+            if (d.serial == serial) { openDevice(d); break; }
+    });
     lay->addWidget(m_tree, 1);
 
     auto* btns = new QHBoxLayout();
     auto* refresh = new QPushButton(QStringLiteral("刷新"), m_fallback);
-    connect(refresh, &QPushButton::clicked, DeviceHub::instance(), &DeviceHub::refresh);
+    refresh->setProperty("role", "aux");
+    refresh->setCursor(Qt::PointingHandCursor);
+    // 刷新同时触发无线重连（忽略退避，立即尝试）
+    connect(refresh, &QPushButton::clicked, this, [this]{
+        WirelessManager::instance()->reconnectNow();
+        DeviceHub::instance()->refresh();
+    });
     btns->addWidget(refresh);
     auto* stopAll = new QPushButton(QStringLiteral("全部断开"), m_fallback);
+    stopAll->setProperty("role", "danger");
+    stopAll->setCursor(Qt::PointingHandCursor);
     connect(stopAll, &QPushButton::clicked, this, &MainWindow::requestStopAll);
     btns->addWidget(stopAll);
     lay->addLayout(btns);
+
+    // 无线投屏入口：没插过 USB 的手机也能手动 ip:port 连接
+    auto* wlanBtn = new QPushButton(QStringLiteral("📶 无线投屏（手动连接）"), m_fallback);
+    wlanBtn->setProperty("role", "aux");
+    wlanBtn->setCursor(Qt::PointingHandCursor);
+    connect(wlanBtn, &QPushButton::clicked, this, [this]{
+        WirelessDialog dlg(m_fallback);
+        dlg.exec();
+        DeviceHub::instance()->refresh();
+    });
+    lay->addWidget(wlanBtn);
 
     m_status = new QLabel(m_fallback);
     lay->addWidget(m_status);
 }
 
-void MainWindow::updateFallback(const QList<DeviceInfo>& devs) {
+void MainWindow::updateFallback(const QList<DeviceInfo>& devsIn) {
     if (!m_fallback) return;
     m_tree->clear();
+    // 连接方式过滤：0=全部 1=USB 2=无线
+    const int conn = m_connFilter ? m_connFilter->currentIndex() : 0;
+    QList<DeviceInfo> devs;
+    for (const DeviceInfo& d : devsIn) {
+        if (conn == 1 && d.wireless) continue;
+        if (conn == 2 && !d.wireless) continue;
+        devs.append(d);
+    }
     QTreeWidgetItem* ag = new QTreeWidgetItem(m_tree, {QStringLiteral("安卓 (Android)  0")});
     QTreeWidgetItem* hg = new QTreeWidgetItem(m_tree, {QStringLiteral("鸿蒙 (HarmonyOS)  0")});
     int na = 0, nh = 0;
     for (const DeviceInfo& d : devs) {
         QTreeWidgetItem* parent = (d.type == DeviceType::Android) ? ag : hg;
-        new QTreeWidgetItem(parent, {QStringLiteral("%1  [%2]")
-            .arg(d.serial, m_mirrors.contains(d.serial) ? QStringLiteral("投屏中") : QStringLiteral("未投屏"))});
+        const bool mirroring = m_mirrors.contains(d.serial);
+        auto* item = new QTreeWidgetItem(parent, {QStringLiteral("%1%2 %3")
+            .arg(mirroring ? QStringLiteral("● ") : QString(), d.serial,
+                 d.wireless ? QStringLiteral("📶") : QStringLiteral("🔌"))});
+        item->setData(0, Qt::UserRole, d.serial);
+        item->setToolTip(0, mirroring ? QStringLiteral("投屏中（点击置前）")
+                                      : QStringLiteral("点击开始投屏"));
         if (d.type == DeviceType::Android) ++na; else ++nh;
     }
     ag->setText(0, QStringLiteral("安卓 (Android)  %1").arg(na));
     hg->setText(0, QStringLiteral("鸿蒙 (HarmonyOS)  %1").arg(nh));
     ag->setExpanded(true);
     hg->setExpanded(true);
-    if (devs.isEmpty()) {
+    if (devs.isEmpty() && conn != 0) {
+        m_status->setText(QStringLiteral("当前连接方式下暂无设备"));
+    } else if (devs.isEmpty()) {
         m_status->setText(QStringLiteral("未检测到设备，请插入设备（开启 USB 调试）…"));
     } else {
         m_status->setText(QStringLiteral("检测到 %1 台设备（安卓%2 / 鸿蒙%3）").arg(devs.size()).arg(na).arg(nh));
     }
+}
+
+// 兜底设备列表窗口标题栏 X → 弹出退出确认；是=彻底退出，否=留在程序
+bool MainWindow::eventFilter(QObject* obj, QEvent* event) {
+    if (obj == m_fallback && event->type() == QEvent::Close) {
+        auto* ce = static_cast<QCloseEvent*>(event);
+        const auto ret = QMessageBox::question(
+            m_fallback, QStringLiteral("退出 OmniCast"),
+            QStringLiteral("确定要退出 OmniCast 吗？\n退出后将断开所有投屏连接。"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        ce->ignore();   // 必须显式忽略，否则事件默认 accepted，窗口仍会被关闭
+        if (ret == QMessageBox::Yes) {
+            if (m_tray) m_tray->hide();
+            qApp->quit();
+        }
+        return true;
+    }
+    return QObject::eventFilter(obj, event);
 }
 
 void MainWindow::showFallback(bool show) {
@@ -107,6 +198,8 @@ void MainWindow::showFallback(bool show) {
 
 void MainWindow::syncDevices() {
     const QList<DeviceInfo> devs = DeviceHub::instance()->devices();
+    // 设备列表页可见时始终同步刷新（USB 拔出/无线接入都能立即反映到树里）
+    if (m_fallback && m_fallback->isVisible()) updateFallback(devs);
     QSet<QString> current;
     for (const DeviceInfo& d : devs) current.insert(d.serial);
 
@@ -119,12 +212,12 @@ void MainWindow::syncDevices() {
     for (const DeviceInfo& d : devs) {
         if (!m_known.contains(d.serial)) {
             m_known.insert(d.serial);
-            if (m_autoMirror) openDevice(d);
+            if (m_autoMirror && !m_startup) openDevice(d);
         }
     }
 
-    // 兜底：没有任何投屏窗口时显示设备列表窗口
-    showFallback(m_mirrors.isEmpty());
+    // 兜底：没有任何投屏窗口时显示设备列表；有投屏窗口时列表保持不动（便于继续切换设备）
+    if (m_mirrors.isEmpty() && !m_fallback->isVisible()) showFallback(true);
 }
 
 void MainWindow::openDevice(const DeviceInfo& info) {
@@ -141,7 +234,6 @@ void MainWindow::openDevice(const DeviceInfo& info) {
     w->show();
     w->startMirror();
     m_mirrors.insert(info.serial, w);
-    showFallback(false);
 }
 
 void MainWindow::closeDevice(const QString& serial) {
@@ -155,15 +247,15 @@ void MainWindow::closeDevice(const QString& serial) {
 }
 
 void MainWindow::requestStopAll() {
-    // 仅结束当前所有投屏窗口及其采集进程，不重新枚举设备；
-    // 保留 m_known，避免热插拔检测随即又把设备自动投屏回来
-    for (auto it = m_mirrors.begin(); it != m_mirrors.end(); ++it) {
-        MirrorWindow* w = it.value();
+    // 仅结束当前所有投屏窗口及其采集进程，不重新枚举设备、不退出程序；
+    // 先清空映射再逐个停止，避免 stopMirror→setActive→syncDevices 重入修改容器
+    const QList<MirrorWindow*> wins = m_mirrors.values();
+    m_mirrors.clear();
+    for (MirrorWindow* w : wins) {
         w->stopMirror();
         w->close();
         w->deleteLater();
     }
-    m_mirrors.clear();
-    // 全部断开后显示兜底窗口
+    // 全部断开后显示设备列表页（程序驻留托盘，不退出）
     showFallback(true);
 }

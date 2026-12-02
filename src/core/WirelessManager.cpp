@@ -24,7 +24,7 @@ WirelessManager::WirelessManager(QObject* parent) : QObject(parent) {
     load();
     m_timer = new QTimer(this);
     m_timer->setInterval(5000);
-    connect(m_timer, &QTimer::timeout, this, &WirelessManager::reconnectTick);
+    connect(m_timer, &QTimer::timeout, this, [this]{ reconnectTick(true); });
     m_timer->start();
 }
 
@@ -44,13 +44,41 @@ void WirelessManager::load() {
         }
         if (!t.ipPort.isEmpty()) m_targets.append(t);
     }
+    m_usbMap.clear();
+    const QStringList map = s.value(QStringLiteral("wireless/usbMap")).toStringList();
+    for (const QString& entry : map) {
+        const int sep = entry.indexOf('|');
+        if (sep > 0) m_usbMap.insert(entry.left(sep), entry.mid(sep + 1));
+    }
 }
 
 void WirelessManager::save() const {
     QStringList raw;
     for (const Target& t : m_targets) raw.append(t.key());
+    QStringList map;
+    for (auto it = m_usbMap.constBegin(); it != m_usbMap.constEnd(); ++it)
+        map.append(it.key() + QLatin1Char('|') + it.value());
     QSettings s;
     s.setValue(QStringLiteral("wireless/targets"), raw);
+    s.setValue(QStringLiteral("wireless/usbMap"), map);
+}
+
+QString WirelessManager::usbSerialFor(const QString& ipPort) const {
+    return m_usbMap.value(ipPort.trimmed());
+}
+
+void WirelessManager::reconnectNow() {
+    m_failStreak = 0;
+    reconnectTick(false);
+}
+
+void WirelessManager::disconnectAll() {
+    for (const Target& t : m_targets) {
+        if (t.type == DeviceType::Android) DeviceManager::disconnectAndroidTcp(t.ipPort);
+        else DeviceManager::disconnectHarmonyTcp(t.ipPort);
+        log(QStringLiteral("退出应用断开无线 %1").arg(t.ipPort));
+    }
+    m_failStreak = 0;
 }
 
 QStringList WirelessManager::savedIpPorts() const {
@@ -80,29 +108,33 @@ bool WirelessManager::connectTarget(const Target& t) {
 }
 
 // 周期保活：无线目标不在线则尝试重连（退避：失败越多间隔越长）
-void WirelessManager::reconnectTick() {
+void WirelessManager::reconnectTick(bool useBackoff) {
     if (m_targets.isEmpty() || m_switching) return;
 
-    static int ticks = 0;
-    ++ticks;
-    if (m_failStreak > 0 && (ticks % qMin(m_failStreak + 1, 6)) != 0) return;
+    ++m_ticks;
+    if (useBackoff && m_failStreak > 0 && (m_ticks % qMin(m_failStreak + 1, 6)) != 0) return;
 
     const QStringList hdc = DeviceManager::listHdcTargets();
     const QStringList adb = DeviceManager::listAdbTargets();
-    bool anyConnected = false;
+    bool anyConnected = false, anyAttempt = false;
     for (const Target& t : m_targets) {
         if (isOnline(t, hdc, adb)) continue;
+        anyAttempt = true;
+        emit reconnectStatus(QStringLiteral("无线重连中：%1 …").arg(t.ipPort));
         log(QStringLiteral("重连 %1 (%2)").arg(t.ipPort,
             t.type == DeviceType::Android ? QStringLiteral("adb") : QStringLiteral("hdc")));
         if (connectTarget(t)) {
             anyConnected = true;
             m_failStreak = 0;
             log(QStringLiteral("重连成功 %1").arg(t.ipPort));
+            emit reconnectStatus(QStringLiteral("无线重连成功：%1").arg(t.ipPort));
         } else {
             ++m_failStreak;
             log(QStringLiteral("重连失败 %1（连续 %2 次）").arg(t.ipPort).arg(m_failStreak));
+            emit reconnectStatus(QStringLiteral("无线重连失败：%1（将在后台自动重试）").arg(t.ipPort));
         }
     }
+    if (!anyAttempt) emit reconnectStatus(QStringLiteral("无线连接正常"));
     if (anyConnected) DeviceHub::instance()->refresh();
 }
 
@@ -161,9 +193,12 @@ QString WirelessManager::switchToWireless(const QString& usbSerial, int port) {
                 m_targets[idx].type = type;   // 同 IP 端口类型修正
                 save();
             }
+            m_usbMap.insert(target, usbSerial);   // 记录 USB↔无线对应（USB 优先去重）
+            save();
             m_failStreak = 0;
             log(QStringLiteral("无线已连接 %1").arg(target));
             DeviceHub::instance()->refresh();
+            emit wirelessConnected(target);
             emit logMessage(QStringLiteral("已切换为无线连接：%1").arg(target));
             return finish(target);
         }
@@ -197,6 +232,7 @@ bool WirelessManager::connectManual(const QString& ipPort) {
             emit targetsChanged();
             m_failStreak = 0;
             DeviceHub::instance()->refresh();
+            emit wirelessConnected(target);
             emit logMessage(QStringLiteral("已连接：%1").arg(target));
             return true;
         }

@@ -17,6 +17,7 @@ class QVBoxLayout;
 class QTimer;
 class QProcess;
 class QTreeWidget;
+class QComboBox;
 class QPushButton;
 
 // 单设备投屏窗口：鸿蒙/安卓通用，右侧竖排操作按钮，随手机旋转自适应
@@ -49,6 +50,7 @@ protected:
     void moveEvent(QMoveEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    bool eventFilter(QObject* obj, QEvent* event) override;
 
     QString m_serial;
     DeviceType m_type;
@@ -70,5 +72,6 @@ protected:
     QPushButton* m_devToggle = nullptr;
     QWidget* m_devPanel = nullptr;
     QTreeWidget* m_devTree = nullptr;
+    QComboBox* m_connFilter = nullptr;
     QLabel* m_devStatus = nullptr;
 };

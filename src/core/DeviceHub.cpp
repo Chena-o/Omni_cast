@@ -1,6 +1,8 @@
 #include "DeviceHub.h"
+#include "WirelessManager.h"
 
 #include <QTimer>
+#include <QSet>
 
 DeviceHub* DeviceHub::instance() {
     static DeviceHub hub;
@@ -15,7 +17,18 @@ DeviceHub::DeviceHub(QObject* parent) : QObject(parent) {
 }
 
 void DeviceHub::refresh() {
-    const QList<DeviceInfo> devs = m_mgr.listDevices();
+    QList<DeviceInfo> devs = m_mgr.listDevices();
+    // 同一台设备 USB 与无线同时在线时，优先保留 USB，隐藏无线副本
+    QSet<QString> usbSerials;
+    for (const DeviceInfo& d : devs)
+        if (!d.wireless) usbSerials.insert(d.serial);
+    QList<DeviceInfo> filtered;
+    for (const DeviceInfo& d : devs) {
+        if (d.wireless && usbSerials.contains(WirelessManager::instance()->usbSerialFor(d.serial)))
+            continue;
+        filtered.append(d);
+    }
+    devs = filtered;
     bool diff = devs.size() != m_devices.size();
     if (!diff) {
         for (int i = 0; i < devs.size(); ++i)

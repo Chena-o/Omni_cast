@@ -11,6 +11,7 @@
 #include "core/ScreenRecorder.h"
 #include "core/ProcessUtil.h"
 #include "core/DeviceHub.h"
+#include "core/WirelessManager.h"
 #include "MainWindow.h"
 
 #include <QPushButton>
@@ -19,6 +20,7 @@
 #include <QLabel>
 #include <QStatusBar>
 #include <QTreeWidget>
+#include <QComboBox>
 #include <QCheckBox>
 #include <QHeaderView>
 #include <QFileDialog>
@@ -121,14 +123,21 @@ void MirrorWindow::buildUi() {
     });
     col->addWidget(m_devToggle);
 
-    m_devPanel = new QWidget(this, Qt::Tool | Qt::WindowTitleHint);
+    m_devPanel = new QWidget(this, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint | Qt::WindowSystemMenuHint);
     m_devPanel->setWindowTitle(QStringLiteral("设备列表"));
     Theme::applyDarkFrame(m_devPanel);
     m_devPanel->setFixedWidth(280);
     m_devPanel->hide();
+    m_devPanel->installEventFilter(this);
     QVBoxLayout* devCol = new QVBoxLayout(m_devPanel);
     devCol->setContentsMargins(10, 10, 10, 10);
     devCol->setSpacing(6);
+
+    // 连接方式过滤：全部 / USB / 无线
+    m_connFilter = new QComboBox(m_devPanel);
+    m_connFilter->addItems({QStringLiteral("全部连接"), QStringLiteral("USB 连接"), QStringLiteral("无线连接")});
+    connect(m_connFilter, &QComboBox::currentIndexChanged, this, [this](int){ rebuildDeviceList(); });
+    devCol->addWidget(m_connFilter);
 
     m_devTree = new QTreeWidget(m_devPanel);
     m_devTree->setHeaderHidden(true);
@@ -147,13 +156,26 @@ void MirrorWindow::buildUi() {
     QHBoxLayout* devBtns = new QHBoxLayout(); devBtns->setSpacing(4);
     auto refreshBtn = new QPushButton(QStringLiteral("刷新"), m_devPanel);
     refreshBtn->setProperty("role", "aux"); refreshBtn->setCursor(Qt::PointingHandCursor);
-    connect(refreshBtn, &QPushButton::clicked, MainWindow::instance(), &MainWindow::syncDevices);
+    connect(refreshBtn, &QPushButton::clicked, this, [this]{
+        WirelessManager::instance()->reconnectNow();   // 刷新同时触发无线重连
+        MainWindow::instance()->syncDevices();
+    });
     devBtns->addWidget(refreshBtn);
     auto stopAllBtn = new QPushButton(QStringLiteral("全部断开"), m_devPanel);
     stopAllBtn->setProperty("role", "aux"); stopAllBtn->setCursor(Qt::PointingHandCursor);
     connect(stopAllBtn, &QPushButton::clicked, MainWindow::instance(), &MainWindow::requestStopAll);
     devBtns->addWidget(stopAllBtn);
     devCol->addLayout(devBtns);
+
+    // 无线投屏：USB 一键切换 / 手动 ip:port 连接
+    auto wlanBtn = new QPushButton(QStringLiteral("📶 无线投屏"), m_devPanel);
+    wlanBtn->setProperty("role", "aux"); wlanBtn->setCursor(Qt::PointingHandCursor);
+    connect(wlanBtn, &QPushButton::clicked, this, [this]{
+        WirelessDialog dlg(m_devPanel);
+        dlg.exec();
+        MainWindow::instance()->syncDevices();
+    });
+    devCol->addWidget(wlanBtn);
 
     m_devStatus = new QLabel(m_devPanel);
     m_devStatus->setProperty("role", "section");
@@ -278,9 +300,17 @@ void MirrorWindow::stopMirror() {
 void MirrorWindow::rebuildDeviceList() {
     if (!m_devTree) return;
     m_devTree->clear();
+    // 连接方式过滤：0=全部 1=USB 2=无线
+    const int conn = m_connFilter ? m_connFilter->currentIndex() : 0;
+    QList<DeviceInfo> devs;
+    for (const DeviceInfo& d : DeviceHub::instance()->devices()) {
+        if (conn == 1 && d.wireless) continue;
+        if (conn == 2 && !d.wireless) continue;
+        devs.append(d);
+    }
     QTreeWidgetItem* ag = new QTreeWidgetItem(m_devTree, {QStringLiteral("安卓")});
     QTreeWidgetItem* hg = new QTreeWidgetItem(m_devTree, {QStringLiteral("鸿蒙")});
-    for (const DeviceInfo& d : DeviceHub::instance()->devices()) {
+    for (const DeviceInfo& d : devs) {
         QTreeWidgetItem* parent = (d.type == DeviceType::Android) ? ag : hg;
         const bool active = DeviceHub::instance()->isActive(d.serial);
         const QString mark = (d.serial == m_serial) ? QStringLiteral("● ") : QString();
@@ -292,10 +322,13 @@ void MirrorWindow::rebuildDeviceList() {
     }
     ag->setExpanded(true); hg->setExpanded(true);
     int na = 0, nh = 0;
-    for (const DeviceInfo& d : DeviceHub::instance()->devices())
+    for (const DeviceInfo& d : devs)
         if (d.type == DeviceType::Android) ++na; else ++nh;
-    m_devStatus->setText(QStringLiteral("检测到 %1 台设备（安卓%2 / 鸿蒙%3）")
-        .arg(DeviceHub::instance()->devices().size()).arg(na).arg(nh));
+    if (devs.isEmpty() && conn != 0)
+        m_devStatus->setText(QStringLiteral("当前连接方式下暂无设备"));
+    else
+        m_devStatus->setText(QStringLiteral("检测到 %1 台设备（安卓%2 / 鸿蒙%3）")
+            .arg(devs.size()).arg(na).arg(nh));
 }
 
 void MirrorWindow::toggleSidebar() {
@@ -333,6 +366,14 @@ void MirrorWindow::closeEvent(QCloseEvent* event) {
         emit disconnectRequested(m_serial);
     }
     QMainWindow::closeEvent(event);
+}
+
+// 设备面板被标题栏 X 关闭时，同步「展开/收起设备列表」按钮文字
+bool MirrorWindow::eventFilter(QObject* obj, QEvent* event) {
+    if (obj == m_devPanel && (event->type() == QEvent::Close || event->type() == QEvent::Hide)) {
+        if (m_devToggle) m_devToggle->setText(QStringLiteral("展开设备列表"));
+    }
+    return QMainWindow::eventFilter(obj, event);
 }
 
 void MirrorWindow::takeScreenshot() {

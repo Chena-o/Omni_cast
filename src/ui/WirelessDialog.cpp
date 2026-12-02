@@ -45,13 +45,18 @@ WirelessDialog::WirelessDialog(QWidget* parent) : QDialog(parent) {
 
     // ---- 手动连接
     auto* g2 = new QGroupBox(QStringLiteral("手动连接（已开启 TCP 的设备）"), this);
-    auto* row2 = new QHBoxLayout(g2);
+    auto* l2 = new QVBoxLayout(g2);
+    auto* row2 = new QHBoxLayout();
     m_manualEdit = new QLineEdit(g2);
-    m_manualEdit->setPlaceholderText(QStringLiteral("192.168.1.10:5555"));
+    m_manualEdit->setPlaceholderText(QStringLiteral("手机IP:端口，如 192.168.1.10:5555"));
     row2->addWidget(m_manualEdit, 1);
     m_manualBtn = new QPushButton(QStringLiteral("连接"), g2);
     connect(m_manualBtn, &QPushButton::clicked, this, &WirelessDialog::doManualConnect);
     row2->addWidget(m_manualBtn);
+    l2->addLayout(row2);
+    l2->addWidget(new QLabel(
+        QStringLiteral("IP 填手机连接 Wi-Fi 后的地址：手机 设置 → WLAN → 点当前网络，查看「IP 地址」。\n"
+                       "端口：安卓 adb tcpip 默认 5555（系统「无线调试」则填其显示的端口）；鸿蒙默认 5555。"), g2));
     root->addWidget(g2);
 
     // ---- 已保存目标

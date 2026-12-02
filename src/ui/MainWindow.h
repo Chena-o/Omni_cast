@@ -7,6 +7,7 @@
 
 class MirrorWindow;
 class QTreeWidget;
+class QComboBox;
 class QCheckBox;
 class QLabel;
 class QWidget;
@@ -34,12 +35,18 @@ private:
     void updateFallback(const QList<DeviceInfo>& devs);
     void showFallback(bool show);
 
-    bool m_autoMirror = true;
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override;
+
+    bool m_autoMirror = false;   // 默认不自动投屏，由设备列表点击打开
+    bool m_startup = true;       // 启动阶段：仅记录已有设备，不自动投屏
     QMap<QString, MirrorWindow*> m_mirrors;
     QSet<QString> m_known;
 
     QWidget* m_fallback = nullptr;
     QTreeWidget* m_tree = nullptr;
+    QComboBox* m_connFilter = nullptr;
     QCheckBox* m_auto = nullptr;
     QLabel* m_status = nullptr;
+    class QSystemTrayIcon* m_tray = nullptr;
 };
