@@ -207,7 +207,7 @@ void MirrorWindow::buildUi() {
     wlanBtn->setProperty("role", "aux"); wlanBtn->setCursor(Qt::PointingHandCursor);
     wlanBtn->setFocusPolicy(Qt::NoFocus);
     connect(wlanBtn, &QPushButton::clicked, this, [this]{
-        WirelessDialog dlg(m_devPanel);
+        WirelessDialog dlg(nullptr);
         dlg.exec();
         MainWindow::instance()->syncDevices();
     });
@@ -242,7 +242,7 @@ void MirrorWindow::buildUi() {
     addBtn(QStringLiteral("⏻ 电源"), [this]{ m_input->power(); });
     section(QStringLiteral("窗口"));
     addBtn(QStringLiteral("📶 无线投屏"), [this]{
-        WirelessDialog dlg(this);
+        WirelessDialog dlg(nullptr);
         dlg.exec();
     });
     addBtn(QStringLiteral("⛶ 全屏"), [this]{ isFullScreen() ? showNormal() : showFullScreen(); });

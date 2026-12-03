@@ -137,7 +137,7 @@ void MainWindow::buildFallbackUi() {
     wlanBtn->setProperty("role", "aux");
     wlanBtn->setCursor(Qt::PointingHandCursor);
     connect(wlanBtn, &QPushButton::clicked, this, [this]{
-        WirelessDialog dlg(m_fallback);
+        WirelessDialog dlg(nullptr);
         dlg.exec();
         DeviceHub::instance()->refresh();
     });

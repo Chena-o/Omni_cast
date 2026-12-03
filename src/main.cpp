@@ -6,7 +6,35 @@
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <dbghelp.h>
+#include <exception>
+static LONG WINAPI omnicastCrashFilter(EXCEPTION_POINTERS* ep) {
+    static bool once = false;
+    if (once) return EXCEPTION_CONTINUE_SEARCH;
+    once = true;
+    HANDLE f = CreateFileW(L"crash.dmp", GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        MINIDUMP_EXCEPTION_INFORMATION mei;
+        mei.ThreadId = GetCurrentThreadId();
+        mei.ExceptionPointers = ep;
+        mei.ClientPointers = FALSE;
+        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f,
+                          MiniDumpWithDataSegs, &mei, nullptr, nullptr);
+        CloseHandle(f);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(omnicastCrashFilter);
+#endif
+    // ASan 报告重定向到文件（GUI 程序无控制台）
+    freopen("asan.log", "w", stderr);
     QApplication app(argc, argv);
     app.setApplicationName("OmniCast");
     app.setOrganizationName("OmniCast");

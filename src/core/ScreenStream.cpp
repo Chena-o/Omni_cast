@@ -279,16 +279,18 @@ void ScreenStream::runGrpcLoop(const QString& target, std::shared_ptr<std::atomi
 
     const grpc::Status status = reader->Finish();
     if (watchdog.joinable()) watchdog.join();
+    // 先读运行标志再清除——videoFailed（→图片兜底）必须在标志有效时发出
+    const bool wasRunning = runningCopy->load();
     runningCopy->store(false);
     {
         QMutexLocker l(&m_ctxMutex);
         m_ctx.reset();
     }
 
-    if (runningCopy->load() && frames == 0) {
+    if (wasRunning && frames == 0) {
         // 服务端一帧都没输出 → 视频流不可用，交给图片流兜底
         emit videoFailed();
-    } else if (runningCopy->load()) {
+    } else if (wasRunning) {
         emit errorOccurred(QStringLiteral("视频流结束：%1")
                                .arg(QString::fromStdString(status.error_message())));
     }

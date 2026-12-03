@@ -3,6 +3,7 @@ project(OmniCast VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# 诊断用：保留调试信息 + AddressSanitizer（定位堆破坏），发布前移除
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
@@ -88,7 +89,7 @@ target_link_libraries(OmniCast PRIVATE
     protobuf::libprotobuf
 )
 if(WIN32)
-    target_link_libraries(OmniCast PRIVATE dwmapi)
+    target_link_libraries(OmniCast PRIVATE dwmapi dbghelp)
 endif()
 
 # 把设备侧采集 so 拷到构建目录，便于本地直接运行
