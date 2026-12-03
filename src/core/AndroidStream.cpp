@@ -44,8 +44,9 @@ void AndroidStream::runScrcpy() {
     int fails = 0;
     while (m_running) {
         if (runScrcpyOnce()) break;
-        adbLogLocal(QStringLiteral("会话失败，%1ms 后重试（第 %2 次）").arg(1500).arg(++fails));
-        QThread::msleep(1500);
+        adbLogLocal(QStringLiteral("会话失败，重试（第 %1 次）").arg(++fails));
+        // 分段睡眠：stop() 时 100ms 内响应，确保线程先于对象析构退出
+        for (int i = 0; i < 15 && m_running; ++i) QThread::msleep(100);
     }
 }
 

@@ -10,6 +10,8 @@
 #include <QMenu>
 #include <QIcon>
 #include <QMessageBox>
+#include <QFile>
+#include <QCoreApplication>
 #include <QEvent>
 #include <QApplication>
 #include <QTreeWidget>
@@ -37,10 +39,25 @@ MainWindow::MainWindow(QObject* parent) : QObject(parent) {
     connect(WirelessManager::instance(), &WirelessManager::reconnectStatus, this, [this](const QString& msg){
         if (m_fallback && m_fallback->isVisible()) m_status->setText(msg);
     });
-    // 无线连接成功（手动/USB切换）→ 自动打开该设备的投屏窗口
+    // 无线连接成功（USB 切换）→ 打开无线投屏窗口，并关闭原 USB 投屏窗口
     connect(WirelessManager::instance(), &WirelessManager::wirelessConnected, this, [this](const QString& ipPort){
+        QFile f(QCoreApplication::applicationDirPath() + "/debug.log");
+        auto bc = [&f](const QString& m){ if (f.open(QIODevice::Append)) { f.write(("BC: " + m + "\n").toUtf8()); f.close(); } };
+        bc("wirelessConnected begin " + ipPort);
         for (const DeviceInfo& d : DeviceHub::instance()->devices())
-            if (d.serial == ipPort) { openDevice(d); break; }
+            if (d.serial == ipPort) { bc("openDevice " + ipPort); openDevice(d); break; }
+        bc("openDevice done");
+        // 关闭切换前那条 USB 连接的投屏窗口（USB 仍插着时设备列表还在，需显式关）
+        const QString usb = WirelessManager::instance()->usbSerialFor(ipPort);
+        bc("usbSerial=" + usb);
+        if (!usb.isEmpty()) {
+            bc("closeDevice " + usb);
+            closeDevice(usb);
+            // 留在已知列表：USB 线仍插着时，防止自动投屏把 USB 窗口反复复活
+            m_known.insert(usb);
+            bc("closeDevice done");
+        }
+        bc("wirelessConnected end");
     });
 
     // 独立管理窗口已并入投屏窗侧栏；保留托盘入口用于退出程序

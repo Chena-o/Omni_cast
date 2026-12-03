@@ -14,7 +14,11 @@ int main(int argc, char* argv[]) {
     app.setWindowIcon(QIcon(":/icons/app.png"));
 
     // 优先使用随包分发的 hdc（<程序目录>/hdc），免配置；不存在回退系统 PATH
+#ifdef Q_OS_WIN
     const QString bundledHdc = QCoreApplication::applicationDirPath() + QStringLiteral("/hdc");
+#else
+    const QString bundledHdc = QCoreApplication::applicationDirPath() + QStringLiteral("/../Resources/hdc");
+#endif
     if (QFileInfo::exists(bundledHdc + QStringLiteral("/hdc.exe"))) {
         const QByteArray path = qgetenv("PATH");
         qputenv("PATH", QDir::toNativeSeparators(bundledHdc).toUtf8() + ";" + path);

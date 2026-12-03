@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <atomic>
 #include <thread>
+#include <QMutex>
 
 #include <grpcpp/grpcpp.h>
 #include "scrcpy.grpc.pb.h"
@@ -78,7 +79,9 @@ bool ScreenStream::start(const QString& serial, int localPort, bool wireless) {
     // 2. 启动 gRPC 接收线程
     m_running = true;
     const QString target = QString("127.0.0.1:%1").arg(localPort);
-    std::thread([this, target]() { runGrpcLoop(target); }).detach();
+    m_runningCopy = std::make_shared<std::atomic<bool>>(true);
+    m_thread = QThread::create([this, target]() { runGrpcLoop(target, m_runningCopy); });
+    m_thread->start();
 
     emit started();
     return true;
@@ -86,11 +89,24 @@ bool ScreenStream::start(const QString& serial, int localPort, bool wireless) {
 
 void ScreenStream::stop() {
     m_running = false;
+    if (m_runningCopy) m_runningCopy->store(false);   // 让看门狗立刻退出
+    {
+        QMutexLocker l(&m_ctxMutex);
+        if (m_ctx) m_ctx->TryCancel();   // 打断阻塞中的 gRPC Read，让接收线程立刻退出
+    }
     killActiveProcess();
     // cleanup 里的 hdc 命令可能耗时数秒，放到后台线程执行，避免阻塞 GUI
     const QString serial = m_serial;
     const int port = m_localPort;
     std::thread([serial, port]() { cleanup(serial, port); }).detach();
+    if (m_thread) {
+        if (m_thread->wait(3000)) {
+            delete m_thread;
+        } else {
+            connect(m_thread, &QThread::finished, m_thread, &QThread::deleteLater);
+        }
+        m_thread = nullptr;
+    }
     emit stopped();
 }
 
@@ -175,7 +191,7 @@ void ScreenStream::cleanup(const QString& serial, int port) {
 }
 
 // ---------------------------------------------------------------- gRPC
-void ScreenStream::runGrpcLoop(const QString& target) {
+void ScreenStream::runGrpcLoop(const QString& target, std::shared_ptr<std::atomic<bool>> runningCopy) {
     auto log = [](const QString& msg) {
         QFile f(QCoreApplication::applicationDirPath() + "/debug.log");
         if (f.open(QIODevice::Append)) {
@@ -205,19 +221,26 @@ void ScreenStream::runGrpcLoop(const QString& target) {
     }
 
     auto stub = ScrcpyService::NewStub(channel);
-    grpc::ClientContext context;
+    auto context = std::make_shared<grpc::ClientContext>();
+    {
+        QMutexLocker l(&m_ctxMutex);
+        m_ctx = context;
+    }
     Empty request;
     std::unique_ptr<grpc::ClientReader<ScreenReply>> reader =
-        stub->onStart(&context, request);
+        stub->onStart(context.get(), request);
     log("onStart 已调用");
 
     // 看门狗：1 秒无帧则请求关键帧；8 秒仍无帧判定视频流不可用
     // （OpenHarmony 7.0 上旧版 so 的 CreateVirtualScreen 失败时，流会静默挂起或立即结束）
-    std::atomic<int> frameCount {0};
-    std::thread watchdog([&]() {
-        for (int i = 0; i < 80 && m_running; ++i) {
+    auto frameCount = std::make_shared<std::atomic<int>>(0);
+    // 看门狗线程只捕获堆上副本（running/ctx/frameCount），不引用 this 与栈变量，
+    // 避免对象析构后悬挂访问（此前 detached 捕获 [&] 是崩溃源）
+    auto* stubRaw = stub.get();
+    std::thread watchdog([runningCopy, context, stubRaw, frameCount, log]() {
+        for (int i = 0; i < 80 && runningCopy->load(); ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            if (frameCount.load() > 0) {
+            if (frameCount->load() > 0) {
                 return;
             }
             if (i == 10) {
@@ -225,17 +248,17 @@ void ScreenStream::runGrpcLoop(const QString& target) {
                 idrCtx.set_deadline(std::chrono::system_clock::now()
                                     + std::chrono::seconds(2));
                 ReplyEndMessage idrReply;
-                stub->onRequestIDRFrame(&idrCtx, Empty{}, &idrReply);
+                stubRaw->onRequestIDRFrame(&idrCtx, Empty{}, &idrReply);
             }
         }
-        if (m_running && frameCount.load() == 0) {
+        if (runningCopy->load() && frameCount->load() == 0) {
             log("8 秒无帧，取消视频流");
-            context.TryCancel();
+            context->TryCancel();
         }
     });
-
+    
     ScreenReply reply;
-    while (m_running && reader->Read(&reply)) {
+    while (runningCopy->load() && reader->Read(&reply)) {
         // 视频数据在 payload["data"].val_bytes 中（与 HOScrcpy SDK 一致）；
         // 兼容个别版本直接放在 data 字段的情况。
         std::string video;
@@ -246,21 +269,26 @@ void ScreenStream::runGrpcLoop(const QString& target) {
             video = reply.data();
         }
         if (!video.empty()) {
-            frameCount.fetch_add(1);
+            frameCount->fetch_add(1);
             const QByteArray h264(video.data(), static_cast<int>(video.size()));
             emit dataReady(h264);
         }
     }
-    const int frames = frameCount.load();
+    const int frames = frameCount->load();
     log(QString("流结束 frameCount=%1").arg(frames));
 
     const grpc::Status status = reader->Finish();
-    watchdog.join();
+    if (watchdog.joinable()) watchdog.join();
+    runningCopy->store(false);
+    {
+        QMutexLocker l(&m_ctxMutex);
+        m_ctx.reset();
+    }
 
-    if (m_running && frames == 0) {
+    if (runningCopy->load() && frames == 0) {
         // 服务端一帧都没输出 → 视频流不可用，交给图片流兜底
         emit videoFailed();
-    } else if (m_running) {
+    } else if (runningCopy->load()) {
         emit errorOccurred(QStringLiteral("视频流结束：%1")
                                .arg(QString::fromStdString(status.error_message())));
     }

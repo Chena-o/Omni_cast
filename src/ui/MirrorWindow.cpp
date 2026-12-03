@@ -106,7 +106,11 @@ MirrorWindow::MirrorWindow(const QString& serial, DeviceType type, QWidget* pare
     ++cascade;
 }
 
-MirrorWindow::~MirrorWindow() { stopMirror(); }
+MirrorWindow::~MirrorWindow() {
+    trace(QStringLiteral("dtor begin"));
+    stopMirror();
+    trace(QStringLiteral("dtor end"));
+}
 
 void MirrorWindow::buildUi() {
     trace(QStringLiteral("buildUi begin"));
@@ -325,14 +329,20 @@ void MirrorWindow::adaptToOrientation() {
 }
 
 void MirrorWindow::stopMirror() {
+    trace(QStringLiteral("stopMirror begin"));
     m_stream->stop();
+    trace(QStringLiteral("stopMirror: harmony stream stopped"));
     m_imageStream->stop();
+    trace(QStringLiteral("stopMirror: image stream stopped"));
     m_androidStream->stop();
+    trace(QStringLiteral("stopMirror: android stream stopped"));
     m_recorder->stop();
     m_decoder->close();
     if (m_input) m_input->restoreIme();   // 若安卓被 ADBKeyboard 接管则还原原输入法
+    trace(QStringLiteral("stopMirror: streams all stopped"));
     m_statusLabel->setText(QStringLiteral("已断开"));
     DeviceHub::instance()->setActive(m_serial, false);
+    trace(QStringLiteral("stopMirror end"));
 }
 
 void MirrorWindow::rebuildDeviceList() {

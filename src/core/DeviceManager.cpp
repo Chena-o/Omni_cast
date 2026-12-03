@@ -13,24 +13,41 @@ void DeviceManager::setHdcPath(const QString& path) { m_hdcPath = path; }
 QString DeviceManager::hdcPath() const { return m_hdcPath; }
 
 QString DeviceManager::scrcpyDir() {
+#ifdef Q_OS_WIN
     // 优先随包目录 <appdir>/scrcpy，其次开发机固定路径
     const QString bundled = QCoreApplication::applicationDirPath() + QStringLiteral("/scrcpy");
     if (QFileInfo::exists(bundled + QStringLiteral("/scrcpy.exe"))) return bundled;
     const QString dev = QStringLiteral("D:/Tools/scrcpy-win64-v4.1");
     if (QFileInfo::exists(dev + QStringLiteral("/scrcpy.exe"))) return dev;
     return QString();
+#else
+    // macOS：<App>.app/Contents/Resources/（含 scrcpy-server、可选 adb/hdc）
+    const QString res = QCoreApplication::applicationDirPath() + QStringLiteral("/../Resources");
+    if (QFileInfo::exists(res + QStringLiteral("/scrcpy-server"))) return res;
+    return QStringLiteral(".");
+#endif
 }
 
 QString DeviceManager::adbPath() {
+#ifdef Q_OS_WIN
     const QString dir = scrcpyDir();
     if (!dir.isEmpty()) return dir + QStringLiteral("/adb.exe");
     return QStringLiteral("adb");
+#else
+    const QString dir = scrcpyDir();
+    if (QFileInfo::exists(dir + QStringLiteral("/adb"))) return dir + QStringLiteral("/adb");
+    return QStringLiteral("adb");   // macOS 从 PATH（brew android-platform-tools）
+#endif
 }
 
 QString DeviceManager::scrcpyPath() {
+#ifdef Q_OS_WIN
     const QString dir = scrcpyDir();
     if (!dir.isEmpty()) return dir + QStringLiteral("/scrcpy.exe");
     return QStringLiteral("scrcpy");
+#else
+    return QStringLiteral("scrcpy");   // macOS 不依赖桌面端 scrcpy
+#endif
 }
 
 QString DeviceManager::runHdc(const QString& args, int* exitCode) {

@@ -1,0 +1,53 @@
+name: macOS build
+
+on:
+  workflow_dispatch:        # 手动触发
+  push:
+    branches: [test, main]
+    paths:
+      - 'src/**'
+      - 'CMakeLists.txt'
+      - 'packaging/**'
+      - 'scripts/pack-macos.sh'
+      - '.github/workflows/macos-build.yml'
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          brew install qt llvm pkg-config ffmpeg grpc protobuf openssl@3 android-platform-tools cmake ninja
+          echo "$(brew --prefix llvm)/bin" >> $GITHUB_PATH
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt)" >> $GITHUB_ENV
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Generate app icon (icns)
+        run: |
+          mkdir -p resources/icons/app.iconset
+          sips -z 16 16     resources/icons/app.png --out resources/icons/app.iconset/icon_16x16.png
+          sips -z 32 32     resources/icons/app.png --out resources/icons/app.iconset/icon_16x16@2x.png
+          sips -z 32 32     resources/icons/app.png --out resources/icons/app.iconset/icon_32x32.png
+          sips -z 64 64     resources/icons/app.png --out resources/icons/app.iconset/icon_32x32@2x.png
+          sips -z 128 128   resources/icons/app.png --out resources/icons/app.iconset/icon_128x128.png
+          sips -z 256 256   resources/icons/app.png --out resources/icons/app.iconset/icon_128x128@2x.png
+          sips -z 256 256   resources/icons/app.png --out resources/icons/app.iconset/icon_256x256.png
+          sips -z 512 512   resources/icons/app.png --out resources/icons/app.iconset/icon_256x256@2x.png
+          sips -z 512 512   resources/icons/app.png --out resources/icons/app.iconset/icon_512x512.png
+          iconutil -c icns resources/icons/app.iconset -o resources/icons/app.icns
+
+      - name: Package (.app + .dmg)
+        run: bash scripts/pack-macos.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmniCast-macos-dmg
+          path: dist/OmniCast-macos.dmg

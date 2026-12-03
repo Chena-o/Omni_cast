@@ -3,6 +3,9 @@
 #include <QObject>
 #include <QByteArray>
 #include <QString>
+#include <QThread>
+#include <QMutex>
+#include <memory>
 
 // gRPC 前向声明（scrcpy.pb.h / scrcpy.grpc.pb.h 由 proto 生成，全局命名空间）
 namespace grpc {
@@ -52,7 +55,7 @@ private:
     static void cleanup(const QString& serial, int port);
 
     // gRPC 接收循环（在独立线程运行）
-    void runGrpcLoop(const QString& target);
+    void runGrpcLoop(const QString& target, std::shared_ptr<std::atomic<bool>> runningCopy);
 
     // 执行一条 hdc 命令，返回输出
     static QString execHdc(const QString& args, int* exitCode = nullptr);
@@ -61,4 +64,8 @@ private:
     QString m_serverSoPath;
     int m_localPort = 5000;
     bool m_running = false;
+    QThread* m_thread = nullptr;                      // gRPC 接收线程（joinable，防悬挂）
+    QMutex m_ctxMutex;
+    std::shared_ptr<grpc::ClientContext> m_ctx;
+    std::shared_ptr<std::atomic<bool>> m_runningCopy;       // 由接收线程创建，stop() 用于 TryCancel
 };

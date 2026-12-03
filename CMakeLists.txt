@@ -10,16 +10,18 @@ set(CMAKE_AUTOUIC ON)
 # ------------------------------------------------------------------ 依赖
 find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 
-# FFmpeg（pkg-config；Windows 建议 vcpkg）
+# FFmpeg（pkg-config；Windows 建议 vcpkg/msys2，macOS 用 Homebrew）
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libavcodec libavformat libavutil libswscale)
 
 # protobuf + gRPC（都用 CONFIG 模式，避免与 gRPC 的 find_dependency 冲突）
-set(ZLIB_ROOT C:/msys64/mingw64)
+if(WIN32)
+    set(ZLIB_ROOT C:/msys64/mingw64)
+    set(OPENSSL_ROOT_DIR C:/msys64/mingw64)
+endif()
 find_package(ZLIB REQUIRED)
 find_package(protobuf CONFIG REQUIRED)
-set(OPENSSL_ROOT_DIR C:/msys64/mingw64)
 find_package(OpenSSL REQUIRED)
 find_package(gRPC CONFIG REQUIRED)
 
@@ -43,9 +45,8 @@ add_custom_command(
 )
 
 # ------------------------------------------------------------------ 目标
-# WIN32：GUI 子系统，启动时不弹出 CMD 控制台窗口
-add_executable(OmniCast WIN32
-    src/main.cpp
+set(OMNICAST_SOURCES
+src/main.cpp
     src/core/DeviceManager.cpp
     src/core/DeviceHub.cpp
     src/core/WirelessManager.cpp
@@ -59,11 +60,20 @@ add_executable(OmniCast WIN32
     src/ui/MirrorWindow.cpp
     src/ui/ScreenWidget.cpp
     src/ui/WirelessDialog.cpp
-    resources/app.rc
     resources/icons.qrc
     ${GEN_DIR}/scrcpy.pb.cc
     ${GEN_DIR}/scrcpy.grpc.pb.cc
 )
+
+if(WIN32)
+    add_executable(OmniCast WIN32 ${OMNICAST_SOURCES})
+else()
+    add_executable(OmniCast MACOSX_BUNDLE ${OMNICAST_SOURCES})
+    set_target_properties(OmniCast PROPERTIES
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.omnicast.app"
+        MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/packaging/Info.plist.in)
+endif()
 
 target_include_directories(OmniCast PRIVATE
     src
@@ -76,8 +86,10 @@ target_link_libraries(OmniCast PRIVATE
     PkgConfig::FFMPEG
     gRPC::grpc++
     protobuf::libprotobuf
-    dwmapi
 )
+if(WIN32)
+    target_link_libraries(OmniCast PRIVATE dwmapi)
+endif()
 
 # 把设备侧采集 so 拷到构建目录，便于本地直接运行
 add_custom_command(TARGET OmniCast POST_BUILD
