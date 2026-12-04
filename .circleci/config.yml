@@ -1,0 +1,33 @@
+version: 2.1
+
+jobs:
+  build-macos:
+    macos:
+      xcode: 15.3.0
+    steps:
+      - checkout
+      - run:
+          name: Install dependencies
+          command: |
+            brew update >/dev/null
+            brew install qt ninja pkg-config ffmpeg grpc protobuf openssl@3 android-platform-tools
+            echo "export PATH=$(brew --prefix qt)/bin:$PATH" >> ~/.zshrc
+      - run:
+          name: Configure
+          command: |
+            export CMAKE_PREFIX_PATH="$(brew --prefix qt)"
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run:
+          name: Build
+          command: cmake --build build
+      - run:
+          name: Package (.app + .dmg)
+          command: bash scripts/pack-macos.sh
+      - store_artifacts:
+          path: dist/OmniCast-macos.dmg
+          destination: OmniCast-macos.dmg
+
+workflows:
+  macos-package:
+    jobs:
+      - build-macos
