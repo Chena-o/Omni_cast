@@ -4,6 +4,7 @@ jobs:
   build-macos:
     macos:
       xcode: 16.0.0
+    resource_class: macos.medium
     steps:
       - checkout
       - run:
